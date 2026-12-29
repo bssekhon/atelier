@@ -1,0 +1,234 @@
+# Atelier
+
+An in-house design tool: a shared canvas where several people draw and edit the same file at once,
+with components and instances, variables with modes, auto layout, click-through prototypes, and code export.
+
+It is a separate product from Keystone CMS and shares nothing with it except the stack (ASP.NET Core 10 + React/TypeScript,
+files on disk or SQL Server).
+
+## Run it
+
+Needs the .NET 10 SDK and Node 20+.
+
+```powershell
+cd atelier\web         # wherever you keep it, e.g. C:\Users\you\source\atelier
+npm install
+npm run build                     # builds the editor into src\Atelier.Server\wwwroot
+
+cd ..\src\Atelier.Server
+$env:ATELIER_ADMIN_PASSWORD = "choose-a-long-password"   # only used the first time, to create "admin"
+dotnet run                        # http://localhost:5090
+```
+
+Sign in as `admin` with that password, then add people under **People** (Admin, Editor or Viewer).
+
+For editor development, run the server as above and `npm run dev` in `web\` (http://localhost:5173, which forwards API and
+WebSocket calls to :5090).
+
+### Storage
+
+`appsettings.json` → `Atelier:Store`:
+
+| Provider | Setting | Notes |
+|---|---|---|
+| `File` (default) | `Folder` (default `../../data`, i.e. `atelier\data`) | users.json, files.json, tokens.json, `docs/`, `ops/`, `assets/`, `libraries/` |
+| `SqlServer` | `ConnectionStrings:Atelier` | Tables are created on first start |
+
+Images are limited by `Atelier:MaxImageMegabytes` (15). Set `Atelier:DataProtection:KeysFolder` if you run behind a load
+balancer or want sign-ins to survive a reinstall.
+
+**One server instance per file.** Live editing keeps each open file in memory on the server that has it open. Run one
+instance, or route each file to one instance (sticky sessions by file ID).
+
+## Using it
+
+| | |
+|---|---|
+| Tools | `V` move · `F` frame · `R` rectangle · `O` ellipse · `T` text · `H` or hold `Space` to pan · image button, drop or paste images |
+| View | wheel pans · `Ctrl`+wheel / pinch zooms · `Shift+1` fit · `Shift+2` selection · `Shift+0` 100% |
+| Select | click picks a frame's direct layers; double-click goes a level in (also into instances); `Ctrl`+click picks the deepest; `Esc` goes out; `Enter` goes in |
+| Edit | drag moves (snaps to edges and centres), `Shift` locks an axis, `Alt`+drag duplicates, handles resize (`Shift` keeps proportions), arrows nudge (`Shift` ×10) |
+| Structure | `Ctrl+G` / `Ctrl+Alt+G` frame selection · `Shift+A` auto layout · `Ctrl+Alt+K` component · `Ctrl+]` / `Ctrl+[` order · `Ctrl+D` duplicate · `Ctrl+Shift+H` hide · `Ctrl+Shift+L` lock |
+| Undo | `Ctrl+Z`, `Ctrl+Shift+Z` (your own changes only; others' stay) |
+
+- **Auto layout** (row/column, gap, padding, distribute, align; each layer fixed, hug or fill). Drag a layer inside an auto
+  layout frame to reorder it; drag it out to place it freely.
+- **Components**: select a frame and press `Ctrl+Alt+K`. Add instances from **Assets** (click, or drag onto the canvas).
+  Change text, colours or visibility inside an instance (double-click in) and it's kept as an override; **Reset overrides**,
+  **Detach** and **Go to main component** are in the Design tab. Instances can contain instances.
+- **Variables** (top bar): collections of colours, numbers and texts with a column per mode (Light/Dark, Compact/Comfy…).
+  Bind with the ◇ button next to fill, stroke, radius, gap or font size. Pick a frame's mode under **Variable modes**;
+  everything inside follows it.
+- **Prototype** tab: pick a layer, choose where a click goes and the animation. **▶ Present** opens the flow in a new tab
+  (click links, `←` back, `R` restart, `Esc` edit). The presentation updates live as people edit.
+- **Code** tab: React + CSS, HTML + CSS, SVG for the selected layer, and design tokens (JSON and CSS custom properties) for the
+  file. Auto layout becomes flexbox; variables become `var(--collection-name)`; each component becomes a React component whose
+  texts are props, and instances pass their overridden texts. **Export** in the Design tab saves PNG (1–4×) or SVG.
+
+## Roles, drafts and approval
+
+| Role | Can |
+|---|---|
+| **Admin** | Everything: people, sites, approving anything (their own changes too), publishing, deleting files |
+| **Approver** | Design, and approve or ask for changes on other people's reviews (never their own), publish |
+| **Designer** | Design in the draft and ask for reviews; can't approve or publish |
+| **Viewer** | See the approved version of each file and present it; read and comment on reviews shared with them |
+
+Older stores' **Editor** accounts become **Designer** at start-up.
+
+- **The draft** is the live, multiplayer document everyone who designs works in. **The approved version** is a frozen copy:
+  it's what viewers open, what `▶ Present` shows them, what the file list shows them, and what the published library (and so
+  Keystone) is built from. Edits never reach it directly.
+- The editor's top bar shows **Draft · N changes** (against the approved version) and **Approved** (opens the approved version
+  read-only). **Ask for review** sends the changed parts you have access to, with a title, a note and the people to ask. The
+  review keeps a copy of the draft as it was: later edits aren't included until you choose **Update with my latest draft**.
+- **Reviews** (file list, editor) lists what's waiting for you, yours, and the rest; each review has a link to share. A review
+  shows every changed page, frame and component as *approved* and *proposed* pictures side by side, token changes as a table,
+  and the conversation. Approvers **Approve** (optionally publishing the library at once) or **Request changes** with a note.
+- Approving copies only the review's parts into a new approved version: approving the Acme site doesn't approve someone's
+  unfinished shared or Beta changes. If a site's pages use shared components that aren't approved yet, approving is refused
+  until the shared design system is included (or approved first).
+
+## Version history and rollback
+
+Every approved version is kept. **History** (in the editor's top bar, or a file's ⋯ menu) lists them with who approved each,
+from which review, and why; pick one to see what it changed (pictures side by side, token tables), **Open read-only** or
+**▶ Present** it (`/files/{id}?n=3`, `/present/{id}?n=3`).
+
+Approvers and admins can **Restore…** an older version: the whole file, or only some parts (the shared design system, a
+site), as a new approved version. Nothing is lost: the version it replaces stays in the history. Tick **Also put the draft
+back** to reset those parts of the draft too: everyone with the file open sees it change at once (draft work in those parts
+that isn't in the restored version is removed, so use it for real rollbacks). Publish the library afterwards so Keystone
+follows. Versions approved before history was kept only keep the latest one.
+
+## Notifications
+
+The 🔔 shows what concerns you: a review you're asked to look at (or could approve), comments, changes asked for, updates,
+approvals and withdrawals of reviews you take part in, and restored versions of parts you work on. You're never told about
+your own actions.
+
+- **Email**: each person sets their address and whether they want emails (🔔 → Settings; admins can set addresses on People).
+  Configure the SMTP server under `Atelier:Email` (Host, Port, UseSsl, User, Password, From, FromName) and set
+  `Atelier:PublicUrl` (e.g. `https://atelier.example.com`) so links point to the right place. Keep the password in an
+  environment variable (`Atelier__Email__Password`) or a secret store, not in appsettings.json.
+- **Slack / Microsoft Teams / your own programs**: admins add webhooks under **Notifications** (file list). Slack: an
+  incoming-webhook URL. Teams: in the channel, Workflows → "Post to a channel when a webhook request is received", and paste
+  its URL (Atelier posts an Adaptive Card). JSON: the event as JSON. Choose which events each one gets, and **Send a test**.
+- Emails and posts are sent in the background with three tries; the admin page shows each webhook's last result.
+
+## Multi-site
+
+Like Keystone's site definitions: one **shared design system** and any number of **sites**.
+
+- Admins add sites (key and name) under **Sites**. Give each Keystone site's name as the key to match them up.
+- In a file, the Pages panel's ⊕ adds a site: it gets its own pages (grouped under its name) and a site node that holds its
+  token values. Pages without a site, the components on them and the variable collections are the shared design system.
+- **Variables → Values for: Acme** edits Acme's own values (bold) and the mode it uses by default; the rest come from Shared,
+  and ↺ goes back. Acme's pages are drawn with Acme's values, so a shared component shows Acme's colours there.
+- **Site access** (People): designers and approvers can be limited to the shared design system and/or particular sites. The
+  server refuses their edits anywhere else (the editor marks those parts 🔒), and they can only send and approve those parts.
+
+## Libraries, MCP and Keystone
+
+Other programs read a file through its **published library**, never the draft, so they see approved, versioned designs only.
+
+- Approvers publish from the approved version: **Approve** on a review (with "Publish the library") or **Assets → Publish approved
+  version**. A library has every component (HTML with content slots, CSS, a preview picture), the shared design tokens, and for
+  each site its own components and its tokens with its values applied.
+- Inside a component, each text layer becomes a content field (text, or multi-line for long texts), each image an image field, and
+  links come from layers named "…link…", instances of components named "Button…" and button components themselves. Change this per
+  layer under **Content field** in the Design tab (field name, type, fixed, link or not). Layers still called "Text 3" are named after
+  their text.
+- **Access tokens** (file list) creates read-only tokens (`atk_…`, shown once, stored as SHA-256 hashes) that act as you.
+- `POST /mcp` is a read-only MCP server (Streamable HTTP, JSON answers). Tools: `list_files`, `get_library`, `get_component`,
+  `get_tokens`, `get_asset` (only images a published library uses). `get_library` and `get_tokens` take an optional `site` for
+  one site's view (shared components plus its own; tokens with its values). It accepts tokens only (never the sign-in cookie), refuses
+  cross-site browsers (Origin check) and allows 600 calls a minute per token.
+
+Keystone CMS imports these (Admin → Design): components become a template and a rendering, tokens a site theme; importing again
+updates them in place. For a multi-site design, pick the **Design site** there: its components (named "… - Acme Health") and its
+token values go to the matching Keystone site. See Keystone's README, "Design imports". Any MCP client can use the same tools, for example:
+
+```json
+{ "mcpServers": { "atelier": { "type": "http", "url": "https://atelier.example.com/mcp", "headers": { "Authorization": "Bearer atk_…" } } } }
+```
+
+## How it works
+
+- A file is a flat map of nodes: `{ id, type, parent, key, …properties }`. `key` is a fractional index, so moving a layer
+  between two others never renumbers anything.
+- Edits are small operations (create, set, move, delete) sent in batches over one WebSocket per open file
+  (`/ws/files/{id}`). The server applies batches in arrival order, all or nothing, and the last write wins per property.
+  It acknowledges the sender and passes the batch to everyone else. Each client shows its own unacknowledged edits on top
+  of the server's state until they're acknowledged, then follows the server. A batch the server refuses is dropped and
+  the sender is told why.
+- Every batch is appended to an operation log; the document is snapshotted every 200 batches and when the last person
+  leaves. Opening a file loads the snapshot and replays the log.
+- Cursors, selections and the current page are passed on to the others but never stored.
+- Layout (instances, overrides, variables, auto layout, text wrapping) is computed in the browser (`web/src/doc/layout.ts`)
+  and drawn on a canvas (`render.ts`). Export uses the same layout, so the code matches the canvas.
+
+## Security
+
+Cookie sign-in (HttpOnly, SameSite=Strict); state-changing calls need the `X-Atelier-Request` header; the WebSocket only
+accepts this site's pages (Origin check); PBKDF2 passwords; sign-in rate limit; strict Content-Security-Policy; uploaded
+images are checked by their bytes (PNG, JPEG, GIF, WebP; no SVG) and served with a sandbox policy. Viewers' edits, edits
+outside someone's sites, self-approval and publishing by designers are refused by the server, not just hidden in the UI.
+Viewers' connections get the approved version only: the draft never reaches them (except in reviews shared with them).
+
+## Tests
+
+```powershell
+dotnet test tests\Atelier.Tests                       # document engine, rooms, passwords, tokens, libraries, MCP, site access, reviews, history, notifications
+cd web; npm test                                      # fractional keys, operations, layout, library export, site tokens
+```
+
+Offline (no NuGet): `dotnet build tests\Atelier.Tests -p:AtelierOffline=true --configfile nuget.offline.config` then
+`dotnet tests\Atelier.Tests\bin\Debug\net10.0\Atelier.Tests.dll`.
+
+## Importing from Figma
+
+**Import from Figma** (on the file list) makes a new Atelier file from a Figma file: paste the Figma file's link and a Figma
+personal access token that can read file content (and variables: those need an Enterprise seat). The token is used for that
+request only and is never saved. The Figma file isn't changed.
+
+* **What comes across:** pages, frames, groups and sections (with auto layout: direction, gap, padding, alignment, hug/fill),
+  rectangles, ellipses, text (font, size, weight, line height, alignment, colour), image fills, strokes, corner radius, one drop
+  shadow, components, **component sets as variant sets** (`Button` with `Type=Primary` becomes `Button / Primary`), instances
+  with their text, colour, visibility and image overrides, **variables with their modes** (colours, numbers and text; aliases
+  followed) and the layers bound to them, and click-to-navigate prototype links.
+* **As pictures:** what Atelier can't draw (vectors and icons, rotated or masked layers, gradients on shapes) is rendered by
+  Figma and comes across as a fixed image (not a content field). Gradients on frames become their first colour; inner shadows,
+  blurs and wrapping auto layout are simplified. Instances of components from other Figma files become plain layers.
+* **It's a draft:** importing approves nothing. Ask for a review as usual.
+* **Linked to Figma:** the file header has **Figma ↗** (the source file) and each imported layer has **Open in Figma ↗** in the
+  Design panel. **Update from Figma** reads the file again and makes this file's Figma layers match it, as live edits in the
+  draft: layers are matched by their Figma id, layers added in Atelier stay (unless the Figma layer they're in is gone), and so
+  do content fields, lists, slots and variant sets marked in Atelier. Changes made in Atelier to Figma layers are replaced.
+  Pictures already fetched are reused.
+
+`Atelier:Figma:ApiUrl` changes where Figma's API is (only for testing against a stand-in); images must come over https.
+
+
+
+Select a component (or a frame inside one) and use its **Pattern** section in the Design panel:
+
+* **Variant set**: give components the same set name (and each a variant name), e.g. `Button` with `Primary` and `Ghost`.
+  They publish as one component with variants; the top-left one on the canvas is the default.
+* **Repeat for each item (list)**: on a frame whose children are the items. The first child is the item's design; every child
+  is a sample item (matched to the first by position, so their layers can be named differently). Programs reading the library
+  let people add, remove and reorder items.
+* **Slot**: on a frame where people place other components. What's drawn inside is only a preview.
+
+Atelier suggests patterns it spots: three or more parts of a component with the same shape (a list), an empty frame named like
+*Content*, *Body* or *Slot* (a slot), and components named `Set / Variant` (a variant set). Each suggestion has **Make it …**
+and **Not a pattern** (remembered on the layer). The *Ask for a review* dialog lists the ones still open; they never block a
+review. In the library: list fields (`type: "list"`, `itemFields`, `items`) with `{{each:key}}` … `{{end:key}}` around the item,
+`slots` with `{{slot:key}}`, and `variants` (key, name, html).
+
+
+
+Vector/pen paths and boolean operations, gradients and blend modes, rotation, constraints for layers in plain (non auto
+layout) frames, component properties/variants, comments pinned on the canvas, plugins, and web fonts (the strict CSP allows
+system fonts only). React export passes text overrides only; other instance overrides (colours, nested instances' texts)
+are drawn on the canvas but not yet exported.

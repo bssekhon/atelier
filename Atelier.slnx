@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Atelier.Core/Atelier.Core.csproj" />
+    <Project Path="src/Atelier.Data.SqlServer/Atelier.Data.SqlServer.csproj" />
+    <Project Path="src/Atelier.Server/Atelier.Server.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Atelier.Tests/Atelier.Tests.csproj" />
+  </Folder>
+</Solution>

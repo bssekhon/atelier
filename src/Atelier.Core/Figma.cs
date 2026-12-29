@@ -1,0 +1,591 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace Atelier.Core;
+
+/// <summary>Figma file links: https://www.figma.com/design/KEY/Name?node-id=… (also /file/ and /proto/), or the key alone.</summary>
+public static partial class FigmaLinks
+{
+    [GeneratedRegex(@"figma\.com/(?:design|file|proto)/([A-Za-z0-9]{10,64})", RegexOptions.IgnoreCase)]
+    private static partial Regex UrlRe();
+    [GeneratedRegex(@"^[A-Za-z0-9]{10,64}$")]
+    private static partial Regex KeyRe();
+
+    public static string? KeyOf(string? input)
+    {
+        var s = (input ?? "").Trim();
+        if (KeyRe().IsMatch(s)) return s;
+        var m = UrlRe().Match(s);
+        return m.Success ? m.Groups[1].Value : null;
+    }
+
+    public static string FileUrl(string key) => $"https://www.figma.com/design/{key}/";
+    public static string NodeUrl(string key, string nodeId) => $"https://www.figma.com/design/{key}/?node-id={Uri.EscapeDataString(nodeId.Replace(':', '-'))}";
+}
+
+/// <summary>
+/// What a Figma file becomes: Atelier nodes (parents before children, instances last so their components exist), and the
+/// pictures to fetch: layers Figma renders for us (vectors, rotated or masked layers, gradients) and image fills.
+/// </summary>
+public sealed class FigmaConversion
+{
+    public List<JsonObject> Nodes { get; } = [];
+    public List<string> Warnings { get; } = [];
+    /// <summary>Atelier image node → the Figma node to render as a picture.</summary>
+    public Dictionary<string, string> Renders { get; } = [];
+    /// <summary>Atelier image node → the Figma image fill (imageRef) it shows.</summary>
+    public Dictionary<string, string> ImageFills { get; } = [];
+    /// <summary>Image fills changed on an instance: (instance, override path, imageRef).</summary>
+    public List<(string Instance, string Path, string ImageRef)> ImageOverrides { get; } = [];
+    public string Name { get; set; } = "";
+    public string Version { get; set; } = "";
+    public string LastModified { get; set; } = "";
+}
+
+/// <summary>
+/// Turns Figma's file JSON (GET /v1/files/:key) and, when available, its variables (GET /v1/files/:key/variables/local) into
+/// Atelier nodes. Every node keeps its Figma id (figmaId) and gets a stable Atelier id from it, so importing again updates
+/// the same nodes. Pages, frames, groups and sections, auto layout, rectangles and ellipses, text, image fills, components,
+/// component sets (as variant sets), instances (with text, colour, visibility and image overrides), variables with modes and
+/// their bindings, and click-to-navigate prototype links come across; what Atelier can't draw is rendered by Figma as a
+/// picture (a fixed image).
+/// </summary>
+public sealed class FigmaConverter
+{
+    private static readonly HashSet<string> Rendered = ["VECTOR", "LINE", "STAR", "REGULAR_POLYGON", "BOOLEAN_OPERATION", "WASHI_TAPE", "HIGHLIGHT", "STAMP"];
+    private static readonly HashSet<string> Containers = ["FRAME", "GROUP", "SECTION", "COMPONENT", "COMPONENT_SET", "INSTANCE"];
+    /// <summary>Properties an instance can override (compared with its component's layer).</summary>
+    private static readonly string[] OverrideProps = ["text", "fill", "stroke", "visible", "opacity", "fontSize", "fontWeight", "fontFamily", "italic", "radius"];
+
+    private readonly FigmaConversion _out = new();
+    private readonly HashSet<string> _localComponents = [];
+    private readonly Dictionary<string, JsonObject> _visual = [];   // Figma id → converted props (for overrides)
+    private readonly Dictionary<string, string> _varIds = [];       // Figma variable id → Atelier id
+    private readonly Dictionary<string, string> _collectionIds = [];
+    private readonly Dictionary<string, string> _modeIds = [];
+    private readonly Dictionary<string, string> _lastKey = [];
+    private readonly List<(JsonObject F, string Parent, double Px, double Py)> _instances = [];
+    private readonly HashSet<string> _warned = [];
+
+    public static string Id(string figmaId)
+    {
+        var s = "fg-" + Regex.Replace(figmaId, "[^A-Za-z0-9:_-]", "_");
+        return s.Length <= 64 ? s : "fg-" + System.Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(figmaId)))[..32].ToLowerInvariant();
+    }
+
+    private string NextKey(string parent)
+    {
+        var k = FractionalIndex.Between(_lastKey.GetValueOrDefault(parent), null);
+        _lastKey[parent] = k;
+        return k;
+    }
+
+    private void Warn(string kind, string text)
+    {
+        if (_warned.Add(kind)) _out.Warnings.Add(text);
+    }
+
+    public FigmaConversion Convert(JsonObject file, JsonObject? variables)
+    {
+        _out.Name = file["name"]?.ToString() ?? "Figma file";
+        _out.Version = file["version"]?.ToString() ?? "";
+        _out.LastModified = file["lastModified"]?.ToString() ?? "";
+        var document = file["document"] as JsonObject ?? throw new ArgumentException("That isn't a Figma file (no document).");
+
+        // Which components live in this file (instances of other files' components are kept as plain layers).
+        void Find(JsonObject n)
+        {
+            if (Str(n["type"]) == "COMPONENT" && Str(n["id"]) is { } cid) _localComponents.Add(cid);
+            foreach (var c in Kids(n)) Find(c);
+        }
+        Find(document);
+
+        Variables(variables);
+        foreach (var canvas in Kids(document).Where(c => Str(c["type"]) == "CANVAS"))
+        {
+            var pageId = Id(Str(canvas["id"])!);
+            var page = new JsonObject { ["id"] = pageId, ["type"] = "page", ["parent"] = "root", ["key"] = NextKey("root"), ["name"] = Str(canvas["name"]) ?? "Page", ["figmaId"] = Str(canvas["id"]) };
+            if (Paint(canvas["backgroundColor"], 1) is { } bg) page["fill"] = bg;
+            if (canvas["flowStartingPoints"] is JsonArray { Count: > 0 } flows && Str(flows[0]?["nodeId"]) is { } start) page["startFrame"] = Id(start);
+            _out.Nodes.Insert(_out.Nodes.Count(n => Str(n["parent"]) == "root" && Str(n["type"]) == "page"), page);
+            foreach (var c in Kids(canvas)) Layer(c, pageId, 0, 0, null);
+        }
+        foreach (var (f, parent, px, py) in _instances) Instance(f, parent, px, py);
+
+        // Prototype links and start frames only to layers that came across.
+        var ids = _out.Nodes.Select(n => Str(n["id"])).ToHashSet();
+        foreach (var n in _out.Nodes)
+        {
+            if (n["onClick"]?["to"] is JsonNode to && !ids.Contains(to.ToString())) n.Remove("onClick");
+            if (Str(n["startFrame"]) is { } sf && !ids.Contains(sf)) n.Remove("startFrame");
+        }
+        return _out;
+    }
+
+    // ------------------------------------------------------------------------------------------------ variables
+    private void Variables(JsonObject? body)
+    {
+        var meta = body?["meta"] as JsonObject;
+        if (meta?["variableCollections"] is not JsonObject cols || meta["variables"] is not JsonObject vars) return;
+        foreach (var (cid, c) in cols)
+        {
+            if (c is not JsonObject col) continue;
+            var id = Id(cid);
+            _collectionIds[cid] = id;
+            var modes = new JsonArray();
+            foreach (var m in (col["modes"] as JsonArray) ?? [])
+            {
+                var mid = "m" + Regex.Replace(Str(m?["modeId"]) ?? "", "[^A-Za-z0-9:_-]", "_");
+                _modeIds[$"{cid}|{Str(m?["modeId"])}"] = mid;
+                modes.Add(new JsonObject { ["id"] = mid, ["name"] = Str(m?["name"]) ?? "Mode" });
+            }
+            // The default mode first: it's what a page uses unless it picks another.
+            var def = Str(col["defaultModeId"]);
+            var ordered = new JsonArray(modes.OrderBy(m => Str(m?["id"]) == _modeIds.GetValueOrDefault($"{cid}|{def}") ? 0 : 1).Select(m => m!.DeepClone()).ToArray());
+            _out.Nodes.Add(new JsonObject { ["id"] = id, ["type"] = "collection", ["parent"] = "root", ["key"] = NextKey("root"), ["name"] = Str(col["name"]) ?? "Variables", ["modeList"] = ordered, ["figmaId"] = cid });
+        }
+        var skipped = 0;
+        foreach (var (vid, v) in vars)
+        {
+            if (v is not JsonObject variable || Str(variable["variableCollectionId"]) is not { } cid || !_collectionIds.TryGetValue(cid, out var colId)) continue;
+            var kind = Str(variable["resolvedType"]) switch { "COLOR" => "color", "FLOAT" => "number", "STRING" => "string", _ => null };
+            if (kind is null) { skipped++; continue; }
+            var values = new JsonObject();
+            foreach (var (mode, val) in (variable["valuesByMode"] as JsonObject) ?? [])
+                if (_modeIds.TryGetValue($"{cid}|{mode}", out var mid) && Resolve(vars, val, mode, 0) is { } r)
+                    values[mid] = kind == "color" ? Color(r) : r.DeepClone();
+            var id = Id(vid);
+            _varIds[vid] = id;
+            _out.Nodes.Add(new JsonObject { ["id"] = id, ["type"] = "variable", ["parent"] = colId, ["key"] = NextKey(colId), ["name"] = Str(variable["name"]) ?? vid, ["kind"] = kind, ["values"] = values, ["figmaId"] = vid });
+        }
+        if (skipped > 0) _out.Warnings.Add($"{skipped} true/false variable(s) were left out: Atelier variables are colours, numbers and text.");
+    }
+
+    /// <summary>A variable's value in a mode, following aliases to other variables (their own default mode if the mode isn't theirs).</summary>
+    private static JsonNode? Resolve(JsonObject vars, JsonNode? val, string mode, int depth)
+    {
+        if (depth > 10) return null;
+        if (val is JsonObject o && Str(o["type"]) == "VARIABLE_ALIAS")
+        {
+            if (Str(o["id"]) is not { } target || vars[target] is not JsonObject tv || tv["valuesByMode"] is not JsonObject byMode) return null;
+            var next = byMode[mode] ?? byMode.FirstOrDefault().Value;
+            return Resolve(vars, next, mode, depth + 1);
+        }
+        return val;
+    }
+
+    // ------------------------------------------------------------------------------------------------ layers
+    /// <param name="px">The parent's absolute position (layers are placed relative to it).</param>
+    /// <param name="componentSet">The set's name, for components inside a component set.</param>
+    private void Layer(JsonObject f, string parent, double px, double py, string? componentSet)
+    {
+        var type = Str(f["type"]) ?? "";
+        var fid = Str(f["id"]);
+        if (fid is null) return;
+        var id = Id(fid);
+        var box = Box(f);
+
+        if (type == "INSTANCE" && Str(f["componentId"]) is { } compId && _localComponents.Contains(compId))
+        {
+            _instances.Add((f, parent, px, py));
+            _ = NextKey(parent);
+            _lastKey[parent + "#" + fid] = _lastKey[parent];   // its place among its siblings
+            return;
+        }
+        if (type == "INSTANCE") Warn("remote", "Instances of components from other Figma files came across as plain layers (their components aren't in this file).");
+
+        var render = Rendered.Contains(type) || Rotated(f) || HasMask(f)
+            || type is "RECTANGLE" or "ELLIPSE" && (Visible(f["fills"]).Count(p => Str(p["type"]) != "SOLID" && Str(p["type"]) != "IMAGE") > 0 || Visible(f["fills"]).Count() > 1 || EllipseArc(f));
+        if (type is "COMPONENT" or "COMPONENT_SET") render = false;   // components stay editable (instances refer to them)
+
+        var node = new JsonObject { ["id"] = id, ["parent"] = parent, ["key"] = NextKey(parent), ["name"] = Str(f["name"]) ?? type.ToLowerInvariant(), ["figmaId"] = fid };
+        if (render)
+        {
+            var rb = Box(f, "absoluteRenderBounds") ?? box;
+            node["type"] = "image";
+            Place(node, rb, px, py);
+            node["fit"] = "fill";
+            node["cmsType"] = "none";   // a picture of a shape or icon: stays as designed
+            // The picture already has its fills, strokes and effects: only visibility, layout and links come across.
+            if (f["visible"]?.GetValue<bool>() == false) node["visible"] = false;
+            if (f["locked"]?.GetValue<bool>() == true) node["locked"] = true;
+            Sizing(node, f);
+            Interaction(node, f);
+            _out.Renders[id] = fid;
+            _out.Nodes.Add(node);
+            _visual[fid] = Visual(node);
+            return;
+        }
+
+        var fills = Visible(f["fills"]).ToList();
+        var imageFill = fills.FirstOrDefault(p => Str(p["type"]) == "IMAGE");
+        switch (type)
+        {
+            case "TEXT":
+                node["type"] = "text";
+                Text(node, f);
+                break;
+            case "RECTANGLE" when imageFill != null:
+                node["type"] = "image";
+                node["fit"] = Str(imageFill["scaleMode"]) == "FIT" ? "fit" : "fill";
+                if (Str(imageFill["imageRef"]) is { } rref) _out.ImageFills[id] = rref;
+                break;
+            case "RECTANGLE":
+                node["type"] = "rect";
+                break;
+            case "ELLIPSE":
+                node["type"] = "ellipse";
+                break;
+            case "COMPONENT":
+                node["type"] = "component";
+                if (Str(f["description"]) is { Length: > 0 } d) node["description"] = d;
+                if (componentSet != null)
+                {
+                    var variant = VariantName(Str(f["name"]) ?? "");
+                    node["name"] = $"{componentSet} / {variant}";
+                    node["variantSet"] = componentSet;
+                    node["variantName"] = variant;
+                }
+                break;
+            default:
+                if (!Containers.Contains(type))
+                {
+                    Warn("type:" + type, $"Layers of type {type} were left out.");
+                    return;
+                }
+                node["type"] = "frame";
+                break;
+        }
+        Place(node, box, px, py);
+        Common(node, f, image: Str(node["type"]) == "image");
+        if (Str(node["type"]) is "frame" or "component") AutoLayout(node, f);
+        _out.Nodes.Add(node);
+        _visual[fid] = Visual(node);
+
+        if (Str(node["type"]) is "frame" or "component")
+        {
+            // An image fill on a container: a picture behind its layers.
+            if (imageFill != null && Str(imageFill["imageRef"]) is { } iref)
+            {
+                var bgId = Id(fid + "-bg");
+                _out.Nodes.Add(new JsonObject
+                {
+                    ["id"] = bgId, ["type"] = "image", ["parent"] = id, ["key"] = NextKey(id), ["name"] = "Background", ["figmaId"] = fid + "-bg",
+                    ["x"] = 0, ["y"] = 0, ["w"] = R(box.W), ["h"] = R(box.H), ["absolute"] = true, ["fit"] = Str(imageFill["scaleMode"]) == "FIT" ? "fit" : "fill", ["cmsType"] = "none",
+                });
+                _out.ImageFills[bgId] = iref;
+            }
+            var set = type == "COMPONENT_SET" ? Str(f["name"]) ?? "Component" : null;
+            foreach (var c in Kids(f)) Layer(c, id, box.X, box.Y, set);
+        }
+    }
+
+    private void Instance(JsonObject f, string parent, double px, double py)
+    {
+        var fid = Str(f["id"])!;
+        var id = Id(fid);
+        var node = new JsonObject
+        {
+            ["id"] = id, ["type"] = "instance", ["parent"] = parent, ["key"] = _lastKey[parent + "#" + fid], ["name"] = Str(f["name"]) ?? "Instance",
+            ["componentId"] = Id(Str(f["componentId"])!), ["figmaId"] = fid,
+        };
+        Place(node, Box(f), px, py);
+        Sizing(node, f);
+        if (f["visible"]?.GetValue<bool>() == false) node["visible"] = false;
+        if (Num(f["opacity"]) is { } op && op < 1) node["opacity"] = Math.Round(op, 3);
+        Interaction(node, f);
+
+        // Overrides: layers inside the instance that differ from the component's (ids "I<instance>;<layer>;<nested layer>").
+        var overrides = new JsonObject();
+        void Walk(JsonObject n)
+        {
+            foreach (var c in Kids(n))
+            {
+                var cid = Str(c["id"]) ?? "";
+                if (cid.StartsWith('I'))
+                {
+                    var segs = cid[1..].Split(';');
+                    if (segs.Length >= 2 && _visual.TryGetValue(segs[^1], out var baseProps))
+                    {
+                        var path = string.Join('/', segs.Skip(1).Select(Id));
+                        var mine = new JsonObject();
+                        var t = Str(c["type"]);
+                        if (t == "TEXT") { mine["text"] = Str(c["characters"]) ?? ""; Text(mine, c); }
+                        if (!Rendered.Contains(t ?? "")) Common(mine, c, image: Str(baseProps["type"]) == "image");
+                        if (c["visible"]?.GetValue<bool>() == false) mine["visible"] = false; else if (baseProps["visible"]?.GetValue<bool>() == false) mine["visible"] = true;
+                        var diff = new JsonObject();
+                        foreach (var p in OverrideProps)
+                        {
+                            var a = mine[p]?.ToJsonString();
+                            var b = baseProps[p]?.ToJsonString();
+                            if (a != b && (a != null || p == "visible")) diff[p] = mine[p]?.DeepClone();
+                        }
+                        if (diff.Count > 0) overrides[path] = diff;
+                        var img = Visible(c["fills"]).FirstOrDefault(p => Str(p["type"]) == "IMAGE");
+                        if (img != null && Str(img["imageRef"]) is { } r && Str(baseProps["figmaImage"]) != r) _out.ImageOverrides.Add((id, path, r));
+                    }
+                }
+                Walk(c);
+            }
+        }
+        Walk(f);
+        if (overrides.Count > 0) node["overrides"] = overrides;
+        _out.Nodes.Add(node);
+    }
+
+    // ------------------------------------------------------------------------------------------------ properties
+    private readonly record struct Rect(double X, double Y, double W, double H);
+
+    private static Rect Box(JsonObject f) => Box(f, "absoluteBoundingBox") ?? new Rect(0, 0, 100, 100);
+    private static Rect? Box(JsonObject f, string prop) =>
+        f[prop] is JsonObject b && Num(b["width"]) is { } w && Num(b["height"]) is { } h ? new Rect(Num(b["x"]) ?? 0, Num(b["y"]) ?? 0, w, h) : null;
+
+    private static void Place(JsonObject node, Rect b, double px, double py)
+    {
+        node["x"] = R(b.X - px);
+        node["y"] = R(b.Y - py);
+        node["w"] = R(Math.Max(1, b.W));
+        node["h"] = R(Math.Max(1, b.H));
+    }
+
+    private void Common(JsonObject node, JsonObject f, bool image)
+    {
+        if (f["visible"]?.GetValue<bool>() == false) node["visible"] = false;
+        if (Num(f["opacity"]) is { } op && op < 1) node["opacity"] = Math.Round(op, 3);
+        if (f["locked"]?.GetValue<bool>() == true) node["locked"] = true;
+        var fills = Visible(f["fills"]).ToList();
+        if (!image && fills.FirstOrDefault(p => Str(p["type"]) == "SOLID") is { } solid && Paint(solid["color"], (Num(solid["opacity"]) ?? 1)) is { } fill) node["fill"] = fill;
+        else if (!image && fills.FirstOrDefault(p => Str(p["type"])?.StartsWith("GRADIENT") == true) is { } g
+            && (g["gradientStops"] as JsonArray)?.FirstOrDefault()?["color"] is { } stop && Paint(stop, Num(g["opacity"]) ?? 1) is { } gfill)
+        {
+            node["fill"] = gfill;
+            Warn("gradient", "Gradient fills on frames became their first colour (gradients on shapes were rendered as pictures).");
+        }
+        if (fills.FirstOrDefault(p => Str(p["type"]) == "IMAGE") is { } imgFill && Str(imgFill["imageRef"]) is { } iref) node["figmaImage"] = iref;
+        if (Visible(f["strokes"]).FirstOrDefault(p => Str(p["type"]) == "SOLID") is { } st && Num(f["strokeWeight"]) is { } sw && sw > 0
+            && Paint(st["color"], Num(st["opacity"]) ?? 1) is JsonObject sp)
+            node["stroke"] = new JsonObject { ["color"] = sp["color"]!.DeepClone(), ["width"] = R(sw) };
+        var radius = Num(f["cornerRadius"]) ?? ((f["rectangleCornerRadii"] as JsonArray)?.Select(x => Num(x) ?? 0).DefaultIfEmpty(0).Max());
+        if (radius is > 0) node["radius"] = R(radius.Value);
+        var effects = ((f["effects"] as JsonArray) ?? []).OfType<JsonObject>().Where(e => e["visible"]?.GetValue<bool>() != false).ToList();
+        if (effects.FirstOrDefault(e => Str(e["type"]) == "DROP_SHADOW") is { } sh && Paint(sh["color"], 1) is JsonObject sc)
+            node["shadow"] = new JsonObject { ["x"] = R(Num(sh["offset"]?["x"]) ?? 0), ["y"] = R(Num(sh["offset"]?["y"]) ?? 0), ["blur"] = R(Num(sh["radius"]) ?? 0), ["color"] = Css(sh["color"]) };
+        if (effects.Any(e => Str(e["type"]) is "INNER_SHADOW" or "LAYER_BLUR" or "BACKGROUND_BLUR") || effects.Count(e => Str(e["type"]) == "DROP_SHADOW") > 1)
+            Warn("effects", "Inner shadows, blurs and extra shadows were left out (Atelier has one drop shadow per layer).");
+        if (f["clipsContent"]?.GetValue<bool>() == true) node["clip"] = true;
+        Sizing(node, f);
+        Interaction(node, f);
+        Bindings(node, f);
+    }
+
+    private static void Sizing(JsonObject node, JsonObject f)
+    {
+        static string? Map(string? s) => s switch { "HUG" => "hug", "FILL" => "fill", _ => null };
+        if (Map(Str(f["layoutSizingHorizontal"])) is { } sx) node["sizeX"] = sx;
+        if (Map(Str(f["layoutSizingVertical"])) is { } sy) node["sizeY"] = sy;
+        if (Str(f["layoutPositioning"]) == "ABSOLUTE") node["absolute"] = true;
+    }
+
+    private void AutoLayout(JsonObject node, JsonObject f)
+    {
+        var mode = Str(f["layoutMode"]);
+        if (mode is not ("HORIZONTAL" or "VERTICAL")) return;
+        node["layout"] = mode == "HORIZONTAL" ? "row" : "column";
+        if (Num(f["itemSpacing"]) is { } gap && gap != 0) node["gap"] = R(gap);
+        foreach (var (prop, figma) in new[] { ("padT", "paddingTop"), ("padR", "paddingRight"), ("padB", "paddingBottom"), ("padL", "paddingLeft") })
+            if (Num(f[figma]) is { } p && p != 0) node[prop] = R(p);
+        var justify = Str(f["primaryAxisAlignItems"]) switch { "CENTER" => "center", "MAX" => "end", "SPACE_BETWEEN" => "between", _ => null };
+        if (justify != null) node["justify"] = justify;
+        var align = Str(f["counterAxisAlignItems"]) switch { "CENTER" => "center", "MAX" => "end", _ => null };
+        if (align != null) node["align"] = align;
+        if (Str(f["layoutWrap"]) == "WRAP") Warn("wrap", "Wrapping auto layout came across as a single row.");
+    }
+
+    private void Text(JsonObject node, JsonObject f)
+    {
+        node["text"] = Str(f["characters"]) ?? "";
+        var s = f["style"] as JsonObject;
+        if (s is null) return;
+        if (Str(s["fontFamily"]) is { Length: > 0 } fam) node["fontFamily"] = $"\"{fam.Replace("\"", "")}\", system-ui, sans-serif";
+        if (Num(s["fontSize"]) is { } size) node["fontSize"] = R(size);
+        if (Num(s["fontWeight"]) is { } weight && weight != 400) node["fontWeight"] = (int)weight;
+        if (s["italic"]?.GetValue<bool>() == true) node["italic"] = true;
+        if (Num(s["letterSpacing"]) is { } ls && ls != 0) node["letterSpacing"] = R(ls);
+        if (Str(s["lineHeightUnit"]) != "INTRINSIC_%" && Num(s["lineHeightPx"]) is { } lh && Num(s["fontSize"]) is { } fs && fs > 0) node["lineHeight"] = Math.Round(lh / fs, 3);
+        var align = Str(s["textAlignHorizontal"]) switch { "CENTER" => "center", "RIGHT" => "right", _ => null };
+        if (align != null) node["textAlign"] = align;
+        node["textSize"] = Str(s["textAutoResize"]) switch { "WIDTH_AND_HEIGHT" => "auto-width", "HEIGHT" => "auto-height", _ => "fixed" };
+        if (f["characterStyleOverrides"] is JsonArray { Count: > 0 } mixed && mixed.Any(x => (Num(x) ?? 0) != 0))
+            Warn("mixed", "Texts with mixed styles (part bold, part another colour) came across in one style.");
+    }
+
+    private void Interaction(JsonObject node, JsonObject f)
+    {
+        foreach (var i in ((f["interactions"] as JsonArray) ?? []).OfType<JsonObject>())
+        {
+            if (Str(i["trigger"]?["type"]) != "ON_CLICK") continue;
+            foreach (var a in ((i["actions"] as JsonArray) ?? []).OfType<JsonObject>())
+            {
+                if (Str(a["type"]) != "NODE" || Str(a["destinationId"]) is not { } dest || Str(a["navigation"]) is not (null or "NAVIGATE")) continue;
+                var t = a["transition"] as JsonObject;
+                node["onClick"] = new JsonObject
+                {
+                    ["to"] = Id(dest),
+                    ["transition"] = Transition(Str(t?["type"]), Str(t?["direction"])),
+                    ["duration"] = (int)Math.Round((Num(t?["duration"]) ?? 0.3) * 1000),
+                };
+                return;
+            }
+        }
+        if (Str(f["transitionNodeID"]) is { } legacy)
+            node["onClick"] = new JsonObject { ["to"] = Id(legacy), ["transition"] = "dissolve", ["duration"] = (int)(Num(f["transitionDuration"]) ?? 300) };
+    }
+
+    private static string Transition(string? type, string? direction) => type switch
+    {
+        null or "INSTANT" => "instant",
+        "MOVE_IN" or "PUSH" or "SLIDE_IN" or "MOVE_OUT" or "SLIDE_OUT" => direction switch { "RIGHT" => "slide-right", "TOP" => "slide-up", "BOTTOM" => "slide-down", _ => "slide-left" },
+        _ => "dissolve",
+    };
+
+    private void Bindings(JsonObject node, JsonObject f)
+    {
+        var vars = new JsonObject();
+        string? Bound(JsonNode? v) => (v is JsonArray a ? a.FirstOrDefault() : v)?["id"]?.ToString() is { } vid && _varIds.TryGetValue(vid, out var aid) ? aid : null;
+        var bv = f["boundVariables"] as JsonObject;
+        if ((Bound(bv?["fills"]) ?? Bound(Visible(f["fills"]).FirstOrDefault()?["boundVariables"]?["color"])) is { } fill && node["fill"] != null) vars["fill"] = fill;
+        if ((Bound(bv?["strokes"]) ?? Bound(Visible(f["strokes"]).FirstOrDefault()?["boundVariables"]?["color"])) is { } stroke && node["stroke"] != null) vars["stroke"] = stroke;
+        if ((Bound(bv?["cornerRadius"]) ?? Bound(bv?["topLeftRadius"])) is { } radius) vars["radius"] = radius;
+        if (Bound(bv?["itemSpacing"]) is { } gap) vars["gap"] = gap;
+        if (Bound(bv?["fontSize"]) is { } fontSize) vars["fontSize"] = fontSize;
+        if (vars.Count > 0) node["vars"] = vars;
+        if (f["explicitVariableModes"] is JsonObject modes)
+        {
+            var m = new JsonObject();
+            foreach (var (cid, mode) in modes)
+                if (_collectionIds.TryGetValue(cid, out var col) && _modeIds.TryGetValue($"{cid}|{mode}", out var mid)) m[col] = mid;
+            if (m.Count > 0) node["modes"] = m;
+        }
+    }
+
+    private static JsonObject Visual(JsonObject node)
+    {
+        var o = new JsonObject();
+        foreach (var p in OverrideProps.Append("type").Append("figmaImage"))
+            if (node[p] is { } v) o[p] = v.DeepClone();
+        return o;
+    }
+
+    // ------------------------------------------------------------------------------------------------ helpers
+    private static bool Rotated(JsonObject f) => Num(f["rotation"]) is { } r && Math.Abs(r) > 0.001;
+    private static bool HasMask(JsonObject f) => Kids(f).Any(c => c["isMask"]?.GetValue<bool>() == true);
+    private static bool EllipseArc(JsonObject f) =>
+        f["arcData"] is JsonObject a && (Math.Abs((Num(a["endingAngle"]) ?? 6.2832) - (Num(a["startingAngle"]) ?? 0) - 2 * Math.PI) > 0.01 || (Num(a["innerRadius"]) ?? 0) > 0);
+
+    private static string VariantName(string name)
+    {
+        // "Size=Large, State=Hover" → "Large, Hover"
+        var parts = name.Split(',').Select(p => p.Split('=', 2)).Select(p => (p.Length == 2 ? p[1] : p[0]).Trim()).Where(p => p.Length > 0).ToList();
+        return parts.Count > 0 ? string.Join(", ", parts) : name;
+    }
+
+    private static IEnumerable<JsonObject> Kids(JsonObject n) => ((n["children"] as JsonArray) ?? []).OfType<JsonObject>();
+    private static IEnumerable<JsonObject> Visible(JsonNode? paints) => ((paints as JsonArray) ?? []).OfType<JsonObject>().Where(p => p["visible"]?.GetValue<bool>() != false);
+    private static string? Str(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+    private static double? Num(JsonNode? n) => n is JsonValue v && v.TryGetValue<double>(out var d) ? d : null;
+    private static double R(double v) => Math.Round(v, 2);
+
+    private static JsonObject? Paint(JsonNode? color, double opacity)
+    {
+        if (color is not JsonObject c) return null;
+        var o = new JsonObject { ["color"] = Hex(c) };
+        var a = (Num(c["a"]) ?? 1) * opacity;
+        if (a < 0.999) o["opacity"] = Math.Round(a, 3);
+        return o;
+    }
+
+    private static string Hex(JsonObject c)
+    {
+        static int B(double? v) => (int)Math.Round(Math.Clamp(v ?? 0, 0, 1) * 255);
+        return $"#{B(Num(c["r"])):x2}{B(Num(c["g"])):x2}{B(Num(c["b"])):x2}";
+    }
+
+    /// <summary>A colour value: #rrggbb, or rgba() when it's see-through.</summary>
+    private static string Color(JsonNode v) => v is JsonObject c ? Css(c) : v.ToString();
+
+    private static string Css(JsonNode? color)
+    {
+        if (color is not JsonObject c) return "#000000";
+        var a = Num(c["a"]) ?? 1;
+        if (a >= 0.999) return Hex(c);
+        static int B(double? v) => (int)Math.Round(Math.Clamp(v ?? 0, 0, 1) * 255);
+        return string.Create(CultureInfo.InvariantCulture, $"rgba({B(Num(c["r"]))}, {B(Num(c["g"]))}, {B(Num(c["b"]))}, {Math.Round(a, 3)})");
+    }
+}
+
+/// <summary>What updating from Figma changes, counted.</summary>
+public sealed record FigmaSyncPlan(JsonArray Ops, int Created, int Updated, int Moved, int Deleted, int OwnRemoved, IReadOnlyList<string> Warnings);
+
+/// <summary>
+/// Plans "Update from Figma": the edits that make a file's Figma layers (those with a figmaId) match a fresh conversion.
+/// Layers are matched by id (so by their Figma id). Properties Atelier adds for the published library (content fields,
+/// lists, slots, variant sets, turned-down suggestions) are kept unless Figma itself sets them; layers added in Atelier are
+/// kept, unless the Figma layer they're in is gone. Every edit is tried on a copy first, so the plan always applies.
+/// </summary>
+public static class FigmaSync
+{
+    private static readonly HashSet<string> Reserved = ["id", "type", "parent", "key"];
+    public static readonly HashSet<string> AtelierOwned = ["cmsName", "cmsType", "cmsLink", "cmsList", "cmsSlot", "variantSet", "variantName", "cmsNotPattern"];
+
+    public static FigmaSyncPlan Plan(Document current, IReadOnlyList<JsonObject> desired)
+    {
+        var scratch = Document.FromJson(current.ToJson());
+        var ops = new JsonArray();
+        var warnings = new List<string>();
+        int created = 0, updated = 0, moved = 0, deleted = 0;
+        bool Do(JsonObject op)
+        {
+            try { scratch.Apply(new JsonArray(op.DeepClone())); ops.Add(op); return true; }
+            catch (DocumentException e) { if (warnings.Count < 20) warnings.Add($"Skipped a change to {op["id"] ?? op["node"]?["id"]}: {e.Message}"); return false; }
+        }
+        var wanted = desired.Select(d => d["id"]!.GetValue<string>()).ToHashSet();
+
+        foreach (var d in desired)
+        {
+            var id = d["id"]!.GetValue<string>();
+            var cur = scratch.Get(id);
+            if (cur != null && Document.TypeOf(cur) != d["type"]?.GetValue<string>())
+            {
+                if (Do(new JsonObject { ["op"] = "delete", ["id"] = id })) deleted++;
+                cur = null;
+            }
+            if (cur is null)
+            {
+                if (Do(new JsonObject { ["op"] = "create", ["node"] = d.DeepClone() })) created++;
+                continue;
+            }
+            if (Document.ParentOf(cur) != d["parent"]?.GetValue<string>() || cur["key"]?.GetValue<string>() != d["key"]?.GetValue<string>())
+                if (Do(new JsonObject { ["op"] = "move", ["id"] = id, ["parent"] = d["parent"]!.DeepClone(), ["key"] = d["key"]!.DeepClone() })) moved++;
+            var props = new JsonObject();
+            foreach (var (k, v) in d)
+                if (!Reserved.Contains(k) && cur[k]?.ToJsonString() != v?.ToJsonString()) props[k] = v?.DeepClone();
+            foreach (var (k, _) in cur.ToList())
+                if (!Reserved.Contains(k) && !d.ContainsKey(k) && !AtelierOwned.Contains(k)) props[k] = null;
+            if (props.Count > 0 && Do(new JsonObject { ["op"] = "set", ["id"] = id, ["props"] = props })) updated++;
+        }
+
+        // Figma layers that aren't in Figma any more (the outermost of them: deleting takes what's inside).
+        var gone = scratch.Nodes.Values.Where(n => n["figmaId"] != null && !wanted.Contains(n["id"]!.GetValue<string>())).Select(n => n["id"]!.GetValue<string>()).ToHashSet();
+        var own = 0;
+        foreach (var id in gone.ToList())
+        {
+            if (gone.Any(g => g != id && scratch.IsAncestor(g, id)) || scratch.Get(id) is null) continue;
+            own += scratch.Nodes.Values.Count(n => n["figmaId"] is null && scratch.IsAncestor(id, n["id"]!.GetValue<string>()));
+            if (Do(new JsonObject { ["op"] = "delete", ["id"] = id })) deleted++;
+        }
+        return new FigmaSyncPlan(ops, created, updated, moved, deleted, own, warnings);
+    }
+}

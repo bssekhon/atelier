@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Atelier.Server</RootNamespace>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AtelierOffline)' == 'true'">
+    <DefineConstants>$(DefineConstants);ATELIER_OFFLINE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Atelier.Core\Atelier.Core.csproj" />
+    <ProjectReference Include="..\Atelier.Data.SqlServer\Atelier.Data.SqlServer.csproj" Condition="'$(AtelierOffline)' != 'true'" />
+  </ItemGroup>
+</Project>
