@@ -1,6 +1,7 @@
 // Code from designs: React + CSS, HTML + CSS, design tokens (JSON and CSS variables) and SVG. Positions and sizes come
 // from the laid-out boxes, so the code matches what's on the canvas; auto layout becomes flexbox.
 import { Box, DocLike, Layout, hasLayout, sizing, textSizing, DEFAULT_FONT } from './layout';
+import { blurOf, effectsCss, gradientCss, linearLine, shadowsOf, stopsOf } from './effects';
 import type { DNode } from './model';
 
 export interface CodeFile { name: string; content: string }
@@ -93,11 +94,20 @@ export function cssFor(doc: DocLike, b: Box, parent: Box | null): Record<string,
     if ((row ? sx : sy) !== 'fill') css['flex-shrink'] = '0';
   } else {
     css.position = 'absolute';
-    css.left = px(b.x - parent.x);
-    css.top = px(b.y - parent.y);
     const w = widthCss(), h = heightCss();
-    if (w) css.width = w;
-    if (h) css.height = h;
+    // Constraints become CSS, so the layer follows its frame between breakpoints too.
+    const lx = b.x - parent.x, ty = b.y - parent.y, rx = parent.w - lx - b.w, by = parent.h - ty - b.h;
+    const cx = n.constraintX as string | undefined, cy = n.constraintY as string | undefined;
+    if (cx === 'right') { css.right = px(rx); if (w) css.width = w; }
+    else if (cx === 'center') { css.left = `calc(50% + ${px(lx + b.w / 2 - parent.w / 2)})`; css.transform = 'translateX(-50%)'; if (w) css.width = w; }
+    else if (cx === 'stretch') { css.left = px(lx); css.right = px(rx); }
+    else if (cx === 'scale' && parent.w > 0) { css.left = `${+((lx / parent.w) * 100).toFixed(3)}%`; css.width = `${+((b.w / parent.w) * 100).toFixed(3)}%`; }
+    else { css.left = px(lx); if (w) css.width = w; }
+    if (cy === 'bottom') { css.bottom = px(by); if (h) css.height = h; }
+    else if (cy === 'center') { css.top = `calc(50% + ${px(ty + b.h / 2 - parent.h / 2)})`; css.transform = css.transform ? 'translate(-50%, -50%)' : 'translateY(-50%)'; if (h) css.height = h; }
+    else if (cy === 'stretch') { css.top = px(ty); css.bottom = px(by); }
+    else if (cy === 'scale' && parent.h > 0) { css.top = `${+((ty / parent.h) * 100).toFixed(3)}%`; css.height = `${+((b.h / parent.h) * 100).toFixed(3)}%`; }
+    else { css.top = px(ty); if (h) css.height = h; }
   }
   if (hasLayout(n) && n.type !== 'text') {
     css.display = n.visible === false ? 'none' : 'flex';
@@ -109,12 +119,14 @@ export function cssFor(doc: DocLike, b: Box, parent: Box | null): Record<string,
     css['align-items'] = { start: 'flex-start', center: 'center', end: 'flex-end' }[n.align ?? 'start'];
     if (b.children.some((c) => c.node.absolute) && css.position !== 'absolute') css.position = 'relative';
   } else if (b.children.length && !css.position) css.position = 'relative';
-  if (n.fill && !isText && n.type !== 'image') css.background = v('fill', colorCss(n.fill.color, n.fill.opacity));
-  if (isText) css.color = v('fill', colorCss(n.fill?.color ?? '#000000', n.fill?.opacity));
+  const grad = n.fill?.gradient && !n.vars?.fill ? gradientCss(n.fill.gradient, n.fill.opacity) : null;
+  if (n.fill && !isText && n.type !== 'image') css.background = grad ?? v('fill', colorCss(n.fill.color, n.fill.opacity));
+  if (isText && grad) { css.background = grad; css['-webkit-background-clip'] = 'text'; css['background-clip'] = 'text'; css.color = 'transparent'; }
+  else if (isText) css.color = v('fill', colorCss(n.fill?.color ?? '#000000', n.fill?.opacity));
   if (n.type === 'ellipse') css['border-radius'] = '50%';
   else if (n.radius || n.vars?.radius) css['border-radius'] = v('radius', px(n.radius ?? 0));
   if (n.stroke && n.stroke.width > 0) { css.border = `${px(n.stroke.width)} solid ${v('stroke', n.stroke.color)}`; css['box-sizing'] = 'border-box'; }
-  if (n.shadow) css[isText ? 'text-shadow' : 'box-shadow'] = `${px(n.shadow.x)} ${px(n.shadow.y)} ${px(n.shadow.blur)} ${n.shadow.color}`;
+  Object.assign(css, effectsCss(n, isText));
   if (n.opacity !== undefined && n.opacity < 1) css.opacity = v('opacity', String(n.opacity));
   if (n.clip) css.overflow = 'hidden';
   if (isText) {
@@ -261,13 +273,33 @@ export function toSvg(root: Box, images: Record<string, string> = {}): string {
     const n = b.node;
     if (n.visible === false) return '';
     const parts: string[] = [];
-    const op = n.opacity !== undefined && n.opacity < 1 ? ` opacity="${n.opacity}"` : '';
+    let op = n.opacity !== undefined && n.opacity < 1 ? ` opacity="${n.opacity}"` : '';
+    // Effects: one filter with the layer blur and the drop shadows; blend modes as CSS, which SVG viewers understand.
+    const drops = shadowsOf(n, 'drop'), blur = blurOf(n, 'layer-blur');
+    if (drops.length || blur > 0) {
+      const id = `fx${++clipN}`;
+      const prim = [...(blur > 0 ? [`<feGaussianBlur in="SourceGraphic" stdDeviation="${r(blur / 2)}" result="b"/>`] : []),
+        ...[...drops].reverse().map((e, i) => `<feDropShadow in="${blur > 0 ? 'b' : 'SourceGraphic'}" dx="${r(e.x)}" dy="${r(e.y)}" stdDeviation="${r(e.blur / 2)}" flood-color="${e.color.slice(0, 7)}" flood-opacity="${e.color.length === 9 ? r(parseInt(e.color.slice(7), 16) / 255) : 1}" result="s${i}"/>`)];
+      const merge = drops.length ? `<feMerge>${drops.map((_, i) => `<feMergeNode in="s${drops.length - 1 - i}"/>`).reverse().join('')}${blur > 0 ? '<feMergeNode in="b"/>' : '<feMergeNode in="SourceGraphic"/>'}</feMerge>` : '';
+      defs.push(`<filter id="${id}" x="-50%" y="-50%" width="200%" height="200%">${prim.join('')}${merge}</filter>`);
+      op += ` filter="url(#${id})"`;
+    }
+    if (n.blend && n.blend !== 'normal') op += ` style="mix-blend-mode:${n.blend}"`;
+    const paint = (fallback: string) => {
+      const g = n.fill?.gradient;
+      if (!g) return `fill="${n.fill?.color ?? fallback}"`;
+      const id = `gr${++clipN}`;
+      const stops = stopsOf(g).map((s) => `<stop offset="${r(s.pos)}" stop-color="${s.color.slice(0, 7)}"${s.color.length === 9 ? ` stop-opacity="${r(parseInt(s.color.slice(7), 16) / 255)}"` : ''}/>`).join('');
+      if (g.type === 'radial') defs.push(`<radialGradient id="${id}" gradientUnits="userSpaceOnUse" cx="${r(b.x + b.w / 2)}" cy="${r(b.y + b.h / 2)}" r="${r(Math.hypot(b.w / 2, b.h / 2))}">${stops}</radialGradient>`);
+      else { const [x1, y1, x2, y2] = linearLine(g.angle ?? 180, b); defs.push(`<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${r(x1)}" y1="${r(y1)}" x2="${r(x2)}" y2="${r(y2)}">${stops}</linearGradient>`); }
+      return `fill="url(#${id})"`;
+    };
     if (n.type === 'text') {
-      const fill = n.fill?.color ?? '#000';
+      const fill = paint('#000').slice(6, -1);
       for (const l of b.lines ?? []) parts.push(`<text x="${r(l.x)}" y="${r(l.y + (b.lineHeight ?? 20) / 2)}" dominant-baseline="central" font-family="${esc(n.fontFamily || 'system-ui, sans-serif')}" font-size="${n.fontSize ?? 16}" font-weight="${n.fontWeight ?? 400}"${n.italic ? ' font-style="italic"' : ''}${n.letterSpacing ? ` letter-spacing="${n.letterSpacing}"` : ''} fill="${fill}"${n.fill?.opacity !== undefined ? ` fill-opacity="${n.fill.opacity}"` : ''} xml:space="preserve">${esc(l.text)}</text>`);
       return `<g${op}>${parts.join('')}</g>`;
     }
-    if (n.fill) parts.push(shape(b, `fill="${n.fill.color}"${n.fill.opacity !== undefined && n.fill.opacity < 1 ? ` fill-opacity="${n.fill.opacity}"` : ''}`));
+    if (n.fill) parts.push(shape(b, `${paint('#000')}${n.fill.opacity !== undefined && n.fill.opacity < 1 ? ` fill-opacity="${n.fill.opacity}"` : ''}`));
     if (n.type === 'image' && n.assetId) {
       const id = `clip${++clipN}`;
       defs.push(`<clipPath id="${id}">${shape(b, '')}</clipPath>`);

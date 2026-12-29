@@ -79,6 +79,9 @@ public sealed class LibraryService(IAtelierStore store)
             }
             if (o["slots"] is not null and not JsonArray || o["slots"] is JsonArray slots && slots.Any(x => x?["key"]?.GetValueKind() != JsonValueKind.String))
                 throw new ArgumentException("A component's slots each need a key.");
+            if (o["breakpoints"] is not null and not JsonArray || o["breakpoints"] is JsonArray bps
+                && (bps.Count > 10 || bps.Any(b => b?["id"]?.GetValueKind() != JsonValueKind.String || b["maxWidth"]?.GetValueKind() != JsonValueKind.Number || b["css"]?.GetValueKind() != JsonValueKind.String)))
+                throw new ArgumentException("A component's breakpoints each need an id, a maxWidth and css (at most 10).");
             if (o["variants"] is not null and not JsonArray || o["variants"] is JsonArray variants
                 && (variants.Count > 50 || variants.Any(v => v?["key"]?.GetValueKind() != JsonValueKind.String || v["name"]?.GetValueKind() != JsonValueKind.String || v["html"]?.GetValueKind() != JsonValueKind.String)))
                 throw new ArgumentException("A component's variants each need a key, a name and html (at most 50).");
@@ -91,6 +94,14 @@ public sealed class LibraryService(IAtelierStore store)
                 if (site is not JsonObject so || !Site.ValidKey(so["key"]?.ToString()) || so["tokens"] is not null and not JsonObject)
                     throw new ArgumentException("Each site needs a key, and its tokens as an object.");
         }
+        // The brand fonts the components use, worked out here from their CSS (so a library never names fonts it doesn't use).
+        var css = string.Join("\n", comps.Select(c => c?["css"]?.ToString() ?? ""));
+        var faces = (await store.ListFontsAsync(ct)).Where(f => css.Contains($"\"{f.Family}\"", StringComparison.Ordinal)).ToList();
+        body["fonts"] = new JsonArray(faces.Select(f => (JsonNode?)new JsonObject
+        {
+            ["id"] = f.Id.ToString(), ["family"] = f.Family, ["weight"] = f.Weight, ["style"] = f.Style, ["format"] = f.Format,
+            ["mimeType"] = BrandFont.Formats[f.Format].Mime, ["bytes"] = f.Bytes,
+        }).ToArray());
         var previous = await store.GetLibraryAsync(fileId, ct);
         body["file"] = new JsonObject { ["id"] = fileId.ToString(), ["name"] = file.Name };
         var lib = new PublishedLibrary
@@ -119,6 +130,7 @@ public sealed class AtelierMcpServer(IAtelierStore store)
         Atelier is a design tool. Files have a published library: components (each with content fields, HTML using
         {{text:key}}, {{src:key}}, {{alt:key}} and {{href:key}} slots for its fields, {{asset:id}} for fixed images, and CSS that
         uses design-token custom properties) and design tokens (collections of variables with modes). Get images with get_asset.
+        Brand fonts the components use are listed under fonts (get_library, get_tokens); get_font returns each face's file.
         Patterns: a list field (type "list") has itemFields and sample items, and the HTML repeats {{each:key}} … {{end:key}}
         once per item (slots inside use the item's field keys); {{slot:key}} marks where authors place other components (the
         component's slots); a variant set has variants (key, name, html), sharing the component's fields by key. Only published libraries are visible here; everything is read-only.
@@ -149,7 +161,7 @@ public sealed class AtelierMcpServer(IAtelierStore store)
                 }),
                 "ping" => Result(id, new JsonObject()),
                 "tools/list" => Result(id, new JsonObject { ["tools"] = ToolList() }),
-                "tools/call" => Result(id, await CallAsync(p?["name"]?.ToString() ?? "", p?["arguments"] as JsonObject ?? [], ct)),
+                "tools/call" => Result(id, await CallAsync(p?["name"]?.ToString() ?? "", p?["arguments"] as JsonObject ?? [], user, ct)),
                 _ => Error(id, -32601, $"Method not found: {method}"),
             };
         }
@@ -171,9 +183,10 @@ public sealed class AtelierMcpServer(IAtelierStore store)
     [
         ("list_files", "List files", "Lists design files: id, name, last edit, and the published library's version and component count (null when nothing is published).", Schema()),
         ("get_library", "Get a library", "A file's published library: version, when and by whom, its sites, the components (id, key, name, description, size, content fields, preview asset id, site) and token collections. With site: only shared components and that site's. No HTML or CSS: use get_component.", SchemaWith([("fileId", "The file's id from list_files.")], SiteArg)),
-        ("get_component", "Get a component", "One component of a published library in full: content fields with defaults (lists with their item fields and sample items), HTML with slots ({{text:key}}, {{src:key}}, {{alt:key}}, {{href:key}}; {{asset:id}} for fixed images; {{each:key}} … {{end:key}} around a list's item; {{slot:key}} for component slots), CSS, variants (each with its HTML), size and image asset ids.", Schema(("fileId", "The file's id."), ("componentId", "The component's id from get_library."))),
+        ("get_component", "Get a component", "One component of a published library in full (breakpoints: CSS for narrower screens, each to wrap in @media (max-width: maxWidth px)): content fields with defaults (lists with their item fields and sample items), HTML with slots ({{text:key}}, {{src:key}}, {{alt:key}}, {{href:key}}; {{asset:id}} for fixed images; {{each:key}} … {{end:key}} around a list's item; {{slot:key}} for component slots), CSS, variants (each with its HTML), size and image asset ids.", Schema(("fileId", "The file's id."), ("componentId", "The component's id from get_library."))),
         ("get_tokens", "Get design tokens", "The published design tokens: collections with modes, variables with their values per mode and CSS custom property names, and ready-made CSS (the first mode on :root, others under [data-collection=\"mode\"]). With site: the values with that site's overrides and default modes.", SchemaWith([("fileId", "The file's id.")], SiteArg)),
         ("get_asset", "Get an image", "An image used by a published library (a component image or a preview), as base64 PNG, JPEG, GIF or WebP.", Schema(("assetId", "The asset id from get_component or get_library."))),
+        ("get_font", "Get a font file", "A brand font face a published library uses (listed under fonts in get_library and get_tokens: family, weight, style, format), as a base64 resource. Use it in @font-face with the family name the components' CSS uses.", Schema(("fileId", "The file's id."), ("fontId", "The font's id from fonts in get_library or get_tokens."))),
     ];
 
     private static JsonArray ToolList() => new(Tools.Select(t => (JsonNode?)new JsonObject
@@ -182,17 +195,18 @@ public sealed class AtelierMcpServer(IAtelierStore store)
         ["annotations"] = new JsonObject { ["readOnlyHint"] = true, ["openWorldHint"] = false },
     }).ToArray());
 
-    private async Task<JsonObject> CallAsync(string name, JsonObject args, CancellationToken ct)
+    private async Task<JsonObject> CallAsync(string name, JsonObject args, User user, CancellationToken ct)
     {
         try
         {
             return name switch
             {
-                "list_files" => Ok(await ListFilesAsync(ct)),
-                "get_library" => Ok(Summary(await LibraryAsync(args, ct), SiteOf(args))),
-                "get_component" => Ok(await ComponentAsync(args, ct)),
-                "get_tokens" => Ok(Tokens(await LibraryAsync(args, ct), SiteOf(args))),
-                "get_asset" => await AssetAsync(args, ct),
+                "list_files" => Ok(await ListFilesAsync(user, ct)),
+                "get_library" => Ok(Summary(await LibraryAsync(args, user, ct), SiteOf(args))),
+                "get_component" => Ok(await ComponentAsync(args, user, ct)),
+                "get_tokens" => Ok(WithFonts(Tokens(await LibraryAsync(args, user, ct), SiteOf(args)), await LibraryAsync(args, user, ct))),
+                "get_asset" => await AssetAsync(args, user, ct),
+                "get_font" => await FontAsync(args, user, ct),
                 _ => Fail($"Unknown tool: {name}."),
             };
         }
@@ -201,15 +215,17 @@ public sealed class AtelierMcpServer(IAtelierStore store)
 
     private sealed class ToolException(string message) : Exception(message);
 
-    private async Task<JsonObject> ListFilesAsync(CancellationToken ct)
+    private async Task<JsonObject> ListFilesAsync(User user, CancellationToken ct)
     {
         var list = new JsonArray();
-        foreach (var f in (await store.ListFilesAsync(ct)).OrderByDescending(f => f.UpdatedUtc))
+        var projects = await FileVisibility.ProjectsAsync(store, ct);
+        foreach (var f in (await store.ListFilesAsync(ct)).Where(f => FileVisibility.CanSee(user, f, projects)).OrderByDescending(f => f.UpdatedUtc))
         {
             var lib = await store.GetLibraryAsync(f.Id, ct);
             list.Add(new JsonObject
             {
                 ["id"] = f.Id.ToString(), ["name"] = f.Name, ["updatedUtc"] = f.UpdatedUtc,
+                ["project"] = f.ProjectId is { } pid && projects.TryGetValue(pid, out var pr) ? new JsonObject { ["id"] = pid.ToString(), ["name"] = pr.Name } : null,
                 ["library"] = lib is null ? null : new JsonObject
                 {
                     ["version"] = lib.Version, ["publishedUtc"] = lib.PublishedUtc, ["publishedBy"] = lib.PublishedBy,
@@ -224,9 +240,11 @@ public sealed class AtelierMcpServer(IAtelierStore store)
 
     private sealed record Lib(PublishedLibrary Row, JsonObject Body);
 
-    private async Task<Lib> LibraryAsync(JsonObject args, CancellationToken ct)
+    private async Task<Lib> LibraryAsync(JsonObject args, User user, CancellationToken ct)
     {
         if (!Guid.TryParse(args["fileId"]?.ToString(), out var fileId)) throw new ToolException("fileId must be a file id from list_files.");
+        // A file in a private project the token's owner can't see reads as missing.
+        if (!await FileVisibility.CanSeeAsync(store, user, fileId, ct)) throw new ToolException("That file has no published library. In Atelier, open the file and choose Publish library in Assets.");
         var row = await store.GetLibraryAsync(fileId, ct) ?? throw new ToolException("That file has no published library. In Atelier, open the file and choose Publish library in Assets.");
         return new Lib(row, JsonNode.Parse(row.Json) as JsonObject ?? []);
     }
@@ -244,6 +262,32 @@ public sealed class AtelierMcpServer(IAtelierStore store)
         if (site is null) return null;
         return ((lib.Body["sites"] as JsonArray) ?? []).OfType<JsonObject>().FirstOrDefault(x => x["key"]?.ToString() == site)
             ?? throw new ToolException($"The library has no site \"{site}\". Sites: {string.Join(", ", ((lib.Body["sites"] as JsonArray) ?? []).Select(x => x?["key"]?.ToString()))}.");
+    }
+
+    private static JsonNode WithFonts(JsonNode tokens, Lib lib)
+    {
+        if (tokens is JsonObject o) o["fonts"] = lib.Body["fonts"]?.DeepClone() ?? new JsonArray();
+        return tokens;
+    }
+
+    private async Task<JsonObject> FontAsync(JsonObject args, User user, CancellationToken ct)
+    {
+        var lib = await LibraryAsync(args, user, ct);
+        if (!Guid.TryParse(args["fontId"]?.ToString(), out var id)) throw new ToolException("fontId must be a font id from fonts in get_library or get_tokens.");
+        // Only faces that this library uses.
+        if (!((lib.Body["fonts"] as JsonArray) ?? []).Any(f => f?["id"]?.ToString() == id.ToString())) throw new ToolException("That font isn't part of this published library.");
+        var font = await store.GetFontAsync(id, ct) ?? throw new ToolException("That font has been removed from Atelier.");
+        var (ext, mime) = BrandFont.Formats[font.Format];
+        return new JsonObject
+        {
+            ["content"] = new JsonArray(new JsonObject
+            {
+                ["type"] = "resource",
+                ["resource"] = new JsonObject { ["uri"] = $"atelier://fonts/{font.Id}{ext}", ["mimeType"] = mime, ["blob"] = Convert.ToBase64String(font.Data) },
+            }),
+            ["structuredContent"] = new JsonObject { ["id"] = font.Id.ToString(), ["family"] = font.Family, ["weight"] = font.Weight, ["style"] = font.Style, ["format"] = font.Format, ["mimeType"] = mime, ["bytes"] = font.Data.Length },
+            ["isError"] = false,
+        };
     }
 
     private static JsonNode Tokens(Lib lib, string? site) =>
@@ -271,13 +315,13 @@ public sealed class AtelierMcpServer(IAtelierStore store)
         {
             ["file"] = lib.Body["file"]?.DeepClone(), ["version"] = lib.Row.Version, ["publishedUtc"] = lib.Row.PublishedUtc, ["publishedBy"] = lib.Row.PublishedBy,
             ["approvedVersion"] = lib.Row.ApprovedVersion, ["site"] = site, ["sites"] = SiteList(lib.Body),
-            ["components"] = comps, ["tokenCollections"] = cols,
+            ["components"] = comps, ["tokenCollections"] = cols, ["fonts"] = lib.Body["fonts"]?.DeepClone() ?? new JsonArray(),
         };
     }
 
-    private async Task<JsonObject> ComponentAsync(JsonObject args, CancellationToken ct)
+    private async Task<JsonObject> ComponentAsync(JsonObject args, User user, CancellationToken ct)
     {
-        var lib = await LibraryAsync(args, ct);
+        var lib = await LibraryAsync(args, user, ct);
         var id = args["componentId"]?.ToString();
         var comp = ((lib.Body["components"] as JsonArray) ?? []).FirstOrDefault(c => c?["id"]?.ToString() == id)
             ?? throw new ToolException("There's no such component in the published library.");
@@ -287,10 +331,11 @@ public sealed class AtelierMcpServer(IAtelierStore store)
         return o;
     }
 
-    private async Task<JsonObject> AssetAsync(JsonObject args, CancellationToken ct)
+    private async Task<JsonObject> AssetAsync(JsonObject args, User user, CancellationToken ct)
     {
         if (!Guid.TryParse(args["assetId"]?.ToString(), out var id)) throw new ToolException("assetId must be an asset id.");
         var asset = await store.GetAssetAsync(id, ct) ?? throw new ToolException("There's no such image.");
+        if (!await FileVisibility.CanSeeAsync(store, user, asset.FileId, ct)) throw new ToolException("There's no such image.");
         // Only images that a published library of that file refers to.
         var lib = await store.GetLibraryAsync(asset.FileId, ct);
         if (lib is null || !lib.Json.Contains(id.ToString(), StringComparison.OrdinalIgnoreCase)) throw new ToolException("That image isn't part of a published library.");

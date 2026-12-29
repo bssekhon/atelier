@@ -36,6 +36,8 @@ export interface LibraryComponent {
   width: number; height: number;
   fields: LibraryField[];
   html: string; css: string;
+  /** What changes at each breakpoint (wrap in @media (max-width: maxWidth px)). */
+  breakpoints?: { id: string; name: string; maxWidth: number; css: string }[];
   previewAssetId?: string;
   assets: string[];
   slots?: LibrarySlot[];
@@ -191,6 +193,7 @@ export function mergeVariants(set: string, parts: { name: string; def: LibraryCo
     id: ('set-' + slug(set)).slice(0, 64), key: slug(set), name: set, description: first.description,
     width: first.width, height: first.height, fields, html: first.html,
     css: parts.map((p) => p.def.css).join(''),
+    ...(parts.some((p) => p.def.breakpoints?.length) ? { breakpoints: mergeBreakpoints(parts.map((p) => p.def.breakpoints ?? [])) } : {}),
     previewAssetId: first.previewAssetId,
     assets: [...new Set(parts.flatMap((p) => p.def.assets))],
     ...(slots.length ? { slots } : {}),
@@ -251,3 +254,10 @@ export function siteView(doc: DocLike, site: DNode): DocLike {
   return { get: (id) => view(doc.get(id)), children: (id) => doc.children(id).map((c) => view(c)!) };
 }
 
+
+/** Variants' breakpoint CSS together, one entry per breakpoint. */
+function mergeBreakpoints(lists: NonNullable<LibraryComponent['breakpoints']>[]): NonNullable<LibraryComponent['breakpoints']> {
+  const out = new Map<string, NonNullable<LibraryComponent['breakpoints']>[number]>();
+  for (const l of lists) for (const b of l) { const cur = out.get(b.id); out.set(b.id, cur ? { ...cur, css: cur.css + '\n' + b.css } : { ...b }); }
+  return [...out.values()];
+}

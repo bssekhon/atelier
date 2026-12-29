@@ -1,7 +1,8 @@
 namespace Atelier.Core;
 
 /// <summary>What happened, for every channel: the bell, email and chat webhooks.</summary>
-public sealed record NotificationEvent(string Kind, string Title, string Text, string Url, string By, string FileName);
+/// <param name="Private">About a file in a private project: only the people told hear of it, not shared channels (webhooks).</param>
+public sealed record NotificationEvent(string Kind, string Title, string Text, string Url, string By, string FileName, bool Private = false);
 
 /// <summary>Sends notifications outside Atelier (email, webhooks). The server's sends in the background; tests use none.</summary>
 public interface INotificationOutbox
@@ -17,20 +18,21 @@ public sealed class NoOutbox : INotificationOutbox
 /// <summary>
 /// Who hears about what. Reviews: the people asked and the approvers who could decide hear of a new review; everyone taking
 /// part (the requester, the people asked, whoever commented or decided) hears of comments, decisions and updates. Restored
-/// versions: everyone who works on the restored parts. Nobody is told about their own actions.
+/// versions: everyone who works on the restored parts. Nobody is told about their own actions, and nobody hears about a file
+/// they can't see (one in a private project they aren't a member of).
 /// </summary>
 public sealed class NotificationService(IAtelierStore store, INotificationOutbox outbox)
 {
     public const string Requested = "review-requested", Shared = "review-shared", Comment = "review-comment", ChangesRequested = "changes-requested",
-        Updated = "review-updated", Approved = "review-approved", Withdrawn = "review-withdrawn", Restored = "version-restored", Test = "test";
-    public static readonly string[] Kinds = [Requested, Shared, Comment, ChangesRequested, Updated, Approved, Withdrawn, Restored];
+        Updated = "review-updated", Approved = "review-approved", Withdrawn = "review-withdrawn", Restored = "version-restored", Test = "test",
+        CanvasComment = "canvas-comment", Mentioned = "mentioned";
+    public static readonly string[] Kinds = [Requested, Shared, Comment, ChangesRequested, Updated, Approved, Withdrawn, Restored, CanvasComment, Mentioned];
 
     private static string Name(User u) => u.FullName.Length > 0 ? u.FullName : u.UserName;
 
     public async Task ReviewAsync(string kind, Review r, User actor, string? text = null, IReadOnlyCollection<Guid>? only = null, CancellationToken ct = default)
     {
-        var users = (await store.ListUsersAsync(ct)).Where(u => u.Enabled).ToList();
-        var file = (await store.GetFileAsync(r.FileId, ct))?.Name ?? "a file";
+        var (users, file, priv) = await AudienceAsync(r.FileId, ct);
         var deciders = users.Where(u => ReviewService.CanDecide(u, r)).Select(u => u.Id);
         var taking = r.Events.Select(e => e.ById).Append(r.RequestedById).Concat(r.ReviewerIds);
         IEnumerable<Guid> ids = kind switch
@@ -53,16 +55,39 @@ public sealed class NotificationService(IAtelierStore store, INotificationOutbox
             Withdrawn => $"{who} withdrew {t}",
             _ => $"{who}: {t}",
         };
-        await SendAsync(new NotificationEvent(kind, title, text ?? "", $"/reviews/{r.Id}", who, file), users, ids, actor, ct);
+        await SendAsync(new NotificationEvent(kind, title, text ?? "", $"/reviews/{r.Id}", who, file, priv), users, ids, actor, ct);
     }
 
     public async Task RestoredAsync(Guid fileId, ApprovedVersion v, User actor, CancellationToken ct = default)
     {
-        var users = (await store.ListUsersAsync(ct)).Where(u => u.Enabled).ToList();
-        var file = (await store.GetFileAsync(fileId, ct))?.Name ?? "a file";
+        var (users, file, priv) = await AudienceAsync(fileId, ct);
         var ids = users.Where(u => Roles.CanEdit(u.Role) && (v.Parts.Count == 0 || v.Parts.Any(u.CanWorkOn))).Select(u => u.Id);
         var title = $"{Name(actor)} restored version {v.RestoredFrom} of {file} (now approved version {v.Number})";
-        await SendAsync(new NotificationEvent(Restored, title, v.Note, $"/files/{fileId}/history", Name(actor), file), users, ids, actor, ct);
+        await SendAsync(new NotificationEvent(Restored, title, v.Note, $"/files/{fileId}/history", Name(actor), file, priv), users, ids, actor, ct);
+    }
+
+    /// <summary>A canvas comment: the people @mentioned hear "mentioned you"; everyone else already in the thread hears of the reply.</summary>
+    public async Task CanvasCommentAsync(DesignFile file, CommentThread t, CommentMessage m, User actor, IReadOnlyList<User> mentioned, CancellationToken ct = default)
+    {
+        var (users, name, priv) = await AudienceAsync(file.Id, ct);
+        var who = Name(actor);
+        var url = $"/files/{file.Id}?comment={t.Id}";
+        var mentionIds = mentioned.Select(u => u.Id).ToHashSet();
+        if (mentionIds.Count > 0)
+            await SendAsync(new NotificationEvent(Mentioned, $"{who} mentioned you on {name}", m.Text, url, who, name, priv), users, mentionIds, actor, ct);
+        var taking = t.Messages.Select(x => x.ById).Where(id => !mentionIds.Contains(id)).ToHashSet();
+        if (taking.Count > 0 && t.Messages.Count > 1)
+            await SendAsync(new NotificationEvent(CanvasComment, $"{who} replied to comment #{t.Number} on {name}", m.Text, url, who, name, priv), users, taking, actor, ct);
+    }
+
+    /// <summary>The people who may hear about a file (enabled, and able to see it), its name, and whether it's in a private project.</summary>
+    private async Task<(List<User> Users, string File, bool Private)> AudienceAsync(Guid fileId, CancellationToken ct)
+    {
+        var f = await store.GetFileAsync(fileId, ct);
+        var projects = await FileVisibility.ProjectsAsync(store, ct);
+        var users = (await store.ListUsersAsync(ct)).Where(u => u.Enabled && (f is null || FileVisibility.CanSee(u, f, projects))).ToList();
+        var priv = f?.ProjectId is { } pid && projects.TryGetValue(pid, out var p) && p.Private;
+        return (users, f?.Name ?? "a file", priv);
     }
 
     /// <summary>A test message to one person (the bell and email), or just to the webhooks when <paramref name="to"/> is null.</summary>

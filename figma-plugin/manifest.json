@@ -1,0 +1,10 @@
+{
+  "name": "Atelier: export variables",
+  "id": "atelier-export-variables",
+  "api": "1.0.0",
+  "main": "code.js",
+  "ui": "ui.html",
+  "editorType": ["figma"],
+  "documentAccess": "dynamic-page",
+  "networkAccess": { "allowedDomains": ["none"], "reasoning": "Nothing is sent anywhere: the variables are saved as a file you bring to Atelier." }
+}

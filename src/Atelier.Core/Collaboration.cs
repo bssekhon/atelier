@@ -64,6 +64,9 @@ public sealed class Room
         ["approved"] = approvedNumber,
     };
 
+    /// <summary>A message from the server to everyone in the room (such as "comments changed").</summary>
+    public void Signal(string json) => Broadcast(json, null);
+
     private void Broadcast(string json, IRoomConnection? except)
     {
         lock (_connections) foreach (var c in _connections) if (!ReferenceEquals(c, except)) c.Send(json);
@@ -217,6 +220,12 @@ public sealed class RoomManager(IAtelierStore store, ILogger<RoomManager> log)
         _rooms.TryGetValue(fileId, out var r) ? await (await r).ToJsonAsync(ct) : (await Room.LoadAsync(fileId, store, log, ct)).Document.ToJson();
 
     public bool IsOpen(Guid fileId) => _rooms.ContainsKey(fileId);
+
+    /// <summary>Tells everyone with the file open live (not read-only views) something changed outside the document.</summary>
+    public async Task SignalAsync(Guid fileId, string json)
+    {
+        if (_rooms.TryGetValue(fileId, out var r) && r.IsCompletedSuccessfully) (await r).Signal(json);
+    }
 
     /// <summary>Applies Atelier's own edits to a file's draft, in batches, whether or not anyone has it open.</summary>
     public async Task ApplyAsServerAsync(Guid fileId, IReadOnlyList<JsonArray> batches, string by, CancellationToken ct = default)

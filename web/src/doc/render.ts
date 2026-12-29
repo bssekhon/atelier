@@ -1,6 +1,8 @@
 // Draws laid-out boxes on a 2D canvas (the editor, thumbnails, PNG export and the present view all use this).
+import { fontsRevision } from './fonts';
 import { assetUrl } from '../api';
 import type { Box } from './layout';
+import { BLEND_MODES, blurOf, canvasPaint, shadowsOf } from './effects';
 
 export class ImageCache {
   private images = new Map<string, HTMLImageElement>();
@@ -33,53 +35,106 @@ export interface DrawOptions {
   hideTextOf?: string | null;
 }
 
-export function shapePath(ctx: CanvasRenderingContext2D, b: Box) {
-  ctx.beginPath();
+export function shapePath(ctx: CanvasRenderingContext2D, b: Box, begin = true) {
+  if (begin) ctx.beginPath();
   if (b.node.type === 'ellipse') {
-    ctx.ellipse(b.x + b.w / 2, b.y + b.h / 2, Math.max(0, b.w / 2), Math.max(0, b.h / 2), 0, 0, Math.PI * 2);
+    const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+    ctx.moveTo(cx + Math.max(0, b.w / 2), cy);
+    ctx.ellipse(cx, cy, Math.max(0, b.w / 2), Math.max(0, b.h / 2), 0, 0, Math.PI * 2);
+    ctx.closePath();
     return;
   }
   const r = Math.max(0, Math.min(b.node.radius ?? 0, b.w / 2, b.h / 2));
   if (r > 0) ctx.roundRect(b.x, b.y, b.w, b.h, r); else ctx.rect(b.x, b.y, b.w, b.h);
 }
 
+/** The box grown (or shrunk, for a negative d) by d on every side, corners following as CSS spread does. */
+function inflate(b: Box, d: number): Box {
+  const w = Math.max(0, b.w + d * 2), h = Math.max(0, b.h + d * 2);
+  const r = b.node.radius ?? 0;
+  return { ...b, x: b.x + (b.w - w) / 2, y: b.y + (b.h - h) / 2, w, h, node: { ...b.node, radius: r > 0 ? Math.max(0, r + d) : 0 } };
+}
+
 export function drawBoxes(ctx: CanvasRenderingContext2D, boxes: Box[], o: DrawOptions) {
   for (const b of boxes) drawBox(ctx, b, o);
 }
+
+const scaleOf = (ctx: CanvasRenderingContext2D) => { const m = ctx.getTransform(); return Math.hypot(m.a, m.b) || 1; };
+// Shadows are cast by a copy drawn this far off to the side (in device pixels), so only the shadow lands on the page.
+const OFF = 100000;
+const FAR = 1e6;
 
 function drawBox(ctx: CanvasRenderingContext2D, b: Box, o: DrawOptions) {
   const n = b.node;
   if (n.visible === false) return;
   ctx.save();
   ctx.globalAlpha *= n.opacity ?? 1;
+  if (n.blend && n.blend !== 'normal' && (BLEND_MODES as readonly string[]).includes(n.blend)) ctx.globalCompositeOperation = n.blend as GlobalCompositeOperation;
+  const blur = blurOf(n, 'layer-blur');
+  if (blur > 0) ctx.filter = `blur(${blur * scaleOf(ctx)}px)`;
   if (n.type === 'text') {
     if (o.hideTextOf !== b.id && b.lines) {
-      if (n.shadow) setShadow(ctx, n.shadow);
-      ctx.fillStyle = n.fill?.color ?? '#000000';
-      ctx.globalAlpha *= n.fill?.opacity ?? 1;
       ctx.font = b.font!;
       ctx.textBaseline = 'middle';
       ctx.textAlign = 'left';
       if ('letterSpacing' in ctx) (ctx as unknown as { letterSpacing: string }).letterSpacing = `${n.letterSpacing ?? 0}px`;
-      for (const l of b.lines) ctx.fillText(l.text, l.x, l.y + b.lineHeight! / 2);
+      ctx.globalAlpha *= n.fill?.opacity ?? 1;
+      const text = () => { for (const l of b.lines!) ctx.fillText(l.text, l.x, l.y + b.lineHeight! / 2); };
+      for (const e of [...shadowsOf(n, 'drop')].reverse()) {
+        ctx.save();
+        setShadow(ctx, e, OFF);
+        ctx.translate(-OFF / scaleOf(ctx), 0);
+        ctx.fillStyle = '#000';
+        text();
+        ctx.restore();
+      }
+      ctx.save();
+      ctx.fillStyle = n.fill ? canvasPaint(ctx, n.fill, b) : '#000000';
+      text();
+      ctx.restore();
     }
     ctx.restore();
     return;
   }
   const hasFill = !!n.fill;
-  if (n.shadow && (hasFill || n.type === 'image')) {
+  const drops = shadowsOf(n, 'drop');
+  if (drops.length && (hasFill || n.type === 'image' || n.stroke)) {
+    // Outside the shape only, as box-shadow: a see-through fill doesn't show its own shadow.
     ctx.save();
-    setShadow(ctx, n.shadow);
+    ctx.beginPath();
+    ctx.rect(b.x - FAR, b.y - FAR, b.w + FAR * 2, b.h + FAR * 2);
+    shapePath(ctx, b, false);
+    ctx.clip('evenodd');
+    for (const e of [...drops].reverse()) {
+      ctx.save();
+      setShadow(ctx, e, OFF);
+      ctx.translate(-OFF / scaleOf(ctx), 0);
+      shapePath(ctx, inflate(b, e.spread ?? 0));
+      ctx.fillStyle = '#000';
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+  const bg = blurOf(n, 'bg-blur');
+  if (bg > 0) {
+    // What's already drawn behind the layer, blurred, inside its shape.
+    ctx.save();
     shapePath(ctx, b);
-    ctx.fillStyle = n.fill?.color ?? '#ffffff';
-    ctx.fill();
+    ctx.clip();
+    const s = scaleOf(ctx);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.filter = `blur(${bg * s}px)`;
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.drawImage(ctx.canvas, 0, 0);
     ctx.restore();
   }
   if (hasFill) {
-    shapePath(ctx, b);
     ctx.save();
     ctx.globalAlpha *= n.fill!.opacity ?? 1;
-    ctx.fillStyle = n.fill!.color;
+    ctx.fillStyle = canvasPaint(ctx, n.fill!, b);
+    shapePath(ctx, b);
     ctx.fill();
     ctx.restore();
   }
@@ -95,6 +150,24 @@ function drawBox(ctx: CanvasRenderingContext2D, b: Box, o: DrawOptions) {
     } else {
       ctx.fillStyle = '#eeeeee';
       ctx.fillRect(b.x, b.y, b.w, b.h);
+    }
+    ctx.restore();
+  }
+  const inners = shadowsOf(n, 'inner');
+  if (inners.length) {
+    // A ring around the shape (its hole shrunk by the spread) casting its shadow inwards, kept inside the shape.
+    ctx.save();
+    shapePath(ctx, b);
+    ctx.clip();
+    for (const e of [...inners].reverse()) {
+      ctx.save();
+      setShadow(ctx, e, 0);
+      ctx.beginPath();
+      ctx.rect(b.x - FAR, b.y - FAR, b.w + FAR * 2, b.h + FAR * 2);
+      shapePath(ctx, inflate(b, -(e.spread ?? 0)), false);
+      ctx.fillStyle = e.color;
+      ctx.fill('evenodd');
+      ctx.restore();
     }
     ctx.restore();
   }
@@ -116,11 +189,11 @@ function drawBox(ctx: CanvasRenderingContext2D, b: Box, o: DrawOptions) {
   ctx.restore();
 }
 
-function setShadow(ctx: CanvasRenderingContext2D, s: { x: number; y: number; blur: number; color: string }) {
-  const m = ctx.getTransform();
-  const scale = Math.hypot(m.a, m.b);
-  ctx.shadowOffsetX = s.x * scale;
+function setShadow(ctx: CanvasRenderingContext2D, s: { x: number; y: number; blur: number; color: string }, off: number) {
+  const scale = scaleOf(ctx);
+  ctx.shadowOffsetX = s.x * scale + off;
   ctx.shadowOffsetY = s.y * scale;
+  // Canvas blur is twice CSS's sigma: shadowBlur = CSS blur radius.
   ctx.shadowBlur = s.blur * scale;
   ctx.shadowColor = s.color;
 }
@@ -143,7 +216,8 @@ export const canvasMeasurer = (() => {
   const cache = new Map<string, number>();
   return {
     width(text: string, font: string) {
-      const k = font + '\u0000' + text;
+      // Keyed on the fonts' revision too: once brand fonts arrive, text is measured again with them.
+      const k = fontsRevision + '\u0000' + font + '\u0000' + text;
       let w = cache.get(k);
       if (w === undefined) {
         ctx.font = font;

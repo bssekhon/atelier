@@ -53,7 +53,7 @@ public sealed class BackgroundOutbox(IAtelierStore store, IHttpClientFactory htt
             try
             {
                 if (only is null) foreach (var u in to.Where(u => u.EmailNotifications && u.Email.Contains('@'))) await TryAsync(() => SendEmailAsync(u, ev, baseUrl, stop), e => LastEmail = (DateTime.UtcNow, e), stop);
-                foreach (var w in (await store.ListWebhooksAsync(stop)).Where(w => only is null ? w.Enabled && (w.Events.Count == 0 || w.Events.Contains(ev.Kind)) : w.Id == only))
+                foreach (var w in (await store.ListWebhooksAsync(stop)).Where(w => only is null ? !ev.Private && w.Enabled && (w.Events.Count == 0 || w.Events.Contains(ev.Kind)) : w.Id == only))
                     await TryAsync(() => PostAsync(w, ev, baseUrl, stop), e => WebhookStatus[w.Id] = (DateTime.UtcNow, e), stop);
             }
             catch (Exception e) when (e is not OperationCanceledException) { log.LogWarning(e, "Couldn't send the {Kind} notification.", ev.Kind); }

@@ -4,6 +4,8 @@ import { hasLayout } from '../doc/layout';
 import { drawBoxes } from '../doc/render';
 import { bounds, EditorCtl, Rect } from './controller';
 import { TextEditor } from './TextEditor';
+import { CommentLayer } from './Comments';
+import { CanvasScrollbars } from './Scrollbars';
 import { between } from '../doc/fractional';
 import type { Op } from '../doc/model';
 
@@ -108,6 +110,13 @@ export function Canvas({ ctl }: { ctl: EditorCtl }) {
       return;
     }
     if (e.button !== 0) return;
+    if (ctl.tool === 'comment') {
+      // A new comment, pinned to the frame under the click (or the page).
+      ctl.draftComment = ctl.commentPlaceAt(p.x, p.y);
+      ctl.openThread = null;
+      ctl.emit();
+      return;
+    }
     if (ctl.tool !== 'select' && ctl.canEdit) {
       const type = ctl.tool === 'frame' ? 'frame' : ctl.tool === 'rect' ? 'rect' : ctl.tool === 'ellipse' ? 'ellipse' : 'text';
       const parent = ctl.containerAt(p.x, p.y)?.id ?? ctl.pageId;
@@ -354,6 +363,8 @@ export function Canvas({ ctl }: { ctl: EditorCtl }) {
         onPointerLeave={() => { ctl.sync.presence({ cursor: null }); if (ctl.hover) { ctl.hover = null; ctl.redraw(); } }}
         onContextMenu={(e) => e.preventDefault()} />
       {ctl.editingText && <TextEditor ctl={ctl} id={ctl.editingText} />}
+      <CommentLayer ctl={ctl} />
+      <CanvasScrollbars ctl={ctl} />
     </div>
   );
 }

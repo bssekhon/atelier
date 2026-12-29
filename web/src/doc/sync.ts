@@ -19,6 +19,8 @@ export class Sync {
   status: Status = 'connecting';
   onChange: () => void = () => {};
   onInit: () => void = () => {};
+  /** The server says something outside the document changed ("comments"). */
+  onSignal: (what: string) => void = () => {};
 
   /** Set when this is a read-only view of the approved version (viewers, or ?version=approved): its number. */
   approved: number | null = null;
@@ -66,6 +68,7 @@ export class Sync {
       case 'reject': this.store.reject(m.batch as string, m.reason as string); break;
       case 'join': { const p = m.peer as Peer; this.peers.set(p.connectionId, p); break; }
       case 'leave': this.peers.delete(m.connectionId as string); break;
+      case 'comments': this.onSignal('comments'); return;
       case 'presence': {
         const p = this.peers.get(m.from as string);
         if (p) this.peers.set(p.connectionId, { ...p, presence: m.presence as Presence });

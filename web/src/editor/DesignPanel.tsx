@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import type { Box } from '../doc/layout';
 import { hasLayout, textSizing } from '../doc/layout';
-import type { DNode, Sizing } from '../doc/model';
+import type { DNode, Effect, Gradient, GradientStop, Sizing } from '../doc/model';
+import { BLEND_MODES, type BlendMode, effectsOf, gradientCss, gradientFrom, stopsOf } from '../doc/effects';
 import { download, embedImages, toSvg } from '../doc/export';
 import { renderPng } from '../doc/render';
 import { slug } from '../doc/export';
@@ -9,6 +10,7 @@ import { fieldLabel, isLink, textFieldType } from '../doc/library';
 import { declineMark, PatternSuggestion, splitVariantName, suggestPatterns } from '../doc/patterns';
 import { figmaNodeUrl } from './Figma';
 import type { EditorCtl } from './controller';
+import { brandFamilies, familyValue } from '../doc/fonts';
 import { ColorField, common, MIXED, NumberField, Section, Seg, Select, Val, VarButton } from './controls';
 
 const FONTS: [string, string][] = [
@@ -16,6 +18,60 @@ const FONTS: [string, string][] = [
   ['Verdana, sans-serif', 'Verdana'], ['"Trebuchet MS", sans-serif', 'Trebuchet MS'], ['Georgia, serif', 'Georgia'],
   ['"Times New Roman", Times, serif', 'Times New Roman'], ['ui-monospace, "Cascadia Code", Menlo, Consolas, monospace', 'Monospace'],
 ];
+const CX: [string, string][] = [['left', 'Left'], ['right', 'Right'], ['center', 'Centre'], ['stretch', 'Left & right'], ['scale', 'Scale']];
+const CY: [string, string][] = [['top', 'Top'], ['bottom', 'Bottom'], ['center', 'Centre'], ['stretch', 'Top & bottom'], ['scale', 'Scale']];
+
+/**
+ * Responsive: a top-level frame or component can follow the breakpoints; layers in plain frames get constraints (how they
+ * follow their frame's size); at a breakpoint, a layer's overrides there can be reset to the desktop design.
+ */
+function ResponsiveSection({ ctl, sel }: { ctl: EditorCtl; sel: Box[] }) {
+  const real = sel.filter((b) => b.real);
+  if (!real.length) return null;
+  const top = real.filter((b) => !b.parent && (b.node.type === 'frame' || b.node.type === 'component'));
+  const inPlain = real.filter((b) => b.parent && !hasLayout(b.parent.node) || (b.parent && b.node.absolute));
+  const bp = ctl.store.breakpoint;
+  const overridden = bp ? real.filter((b) => (ctl.store.base(b.id)?.bp as Record<string, unknown> | undefined)?.[bp.id]) : [];
+  if (!top.length && !inPlain.length && !overridden.length) return null;
+  const ids = (list: Box[]) => list.map((b) => b.id);
+  return (
+    <Section title="Responsive">
+      {top.length === real.length && (
+        <label className="check" title="At each breakpoint the frame takes that width, and its layers can be changed for it">
+          <input type="checkbox" checked={top.every((b) => !!ctl.store.base(b.id)?.responsive)} disabled={!ctl.canEdit}
+            onChange={(e) => { ctl.store.change(top.map((b) => ({ op: 'set', id: b.id, props: { responsive: e.target.checked || null } }))); }} />
+          Resizes to each breakpoint
+        </label>
+      )}
+      {inPlain.length === real.length && (
+        <div className="grid2">
+          <Select label="Horizontal constraint" value={common(inPlain.map((b) => (ctl.store.get(b.id)?.constraintX as string | undefined) ?? 'left'))} options={CX} disabled={!ctl.canEdit}
+            onChange={(v) => ctl.setProps(ids(inPlain), { constraintX: v === 'left' ? null : v })} />
+          <Select label="Vertical constraint" value={common(inPlain.map((b) => (ctl.store.get(b.id)?.constraintY as string | undefined) ?? 'top'))} options={CY} disabled={!ctl.canEdit}
+            onChange={(v) => ctl.setProps(ids(inPlain), { constraintY: v === 'top' ? null : v })} />
+        </div>
+      )}
+      {inPlain.length === real.length && <p className="muted small">How {inPlain.length > 1 ? 'these layers follow' : 'this layer follows'} the frame when it's resized, at a breakpoint or in an instance.</p>}
+      {bp && overridden.length > 0 && (
+        <p className="small">Changed at {bp.name}.{' '}
+          <button className="link" disabled={!ctl.canEdit} onClick={() => ctl.store.change(overridden.map((b) => {
+            const all = { ...((ctl.store.base(b.id)?.bp as Record<string, unknown>) ?? {}) };
+            delete all[bp.id];
+            return { op: 'set', id: b.id, props: { bp: Object.keys(all).length ? all : null } };
+          }))}>Reset to desktop</button>
+        </p>
+      )}
+    </Section>
+  );
+}
+
+/** The built-in fonts, the brand fonts (uploaded by Admins) and, if the layer has one that's neither, that one. */
+function fontOptions(current: unknown): [string, string][] {
+  const brand = brandFamilies().map((f): [string, string] => [familyValue(f), `${f} (brand)`]);
+  const all = [...FONTS.slice(0, 1), ...brand, ...FONTS.slice(1)];
+  if (typeof current === 'string' && current && !all.some(([v]) => v === current)) all.push([current, (/^"?([^",]+)/.exec(current)?.[1] ?? current) + ' (not installed)']);
+  return all;
+}
 const WEIGHTS: [string, string][] = [['100', 'Thin'], ['300', 'Light'], ['400', 'Regular'], ['500', 'Medium'], ['600', 'Semibold'], ['700', 'Bold'], ['900', 'Black']];
 
 export function DesignPanel({ ctl }: { ctl: EditorCtl }) {
@@ -47,6 +103,7 @@ export function DesignPanel({ ctl }: { ctl: EditorCtl }) {
       ) : null}
 
       {single && <ComponentSection ctl={ctl} b={single} />}
+      <ResponsiveSection ctl={ctl} sel={sel} />
       {single && single.real && <PatternSection ctl={ctl} b={single} />}
 
       <Section title={single ? typeLabel(single) : `${sel.length} layers`}>
@@ -73,6 +130,7 @@ export function DesignPanel({ ctl }: { ctl: EditorCtl }) {
             <VarButton ctl={ctl} kind="number" bound={common(nodes.map((n) => n.vars?.radius))} onBind={(id) => bindVar(ctl, sel, 'radius', id)} />
           </>}
         </div>
+        <div className="row"><span className="label-cell">Blend</span><Select label="Blend mode" value={common(nodes.map((n) => (n.blend ?? 'normal') as BlendMode))} options={BLEND_MODES.map((m) => [m, m === 'normal' ? 'Normal' : m[0].toUpperCase() + m.slice(1).replace('-', ' ')])} onChange={(m) => set({ blend: m === 'normal' ? null : m })} /></div>
         {allContainers && <label className="check"><input type="checkbox" checked={sel.every((b) => !!b.node.clip)} onChange={(e) => set({ clip: e.target.checked || null })} /> Clip content</label>}
         {single && typeof single.node.figmaId === 'string' && figmaKey && (
           <a className="small" href={figmaNodeUrl(figmaKey, single.node.figmaId)} target="_blank" rel="noreferrer" title="This layer in the Figma file it was imported from">Open in Figma ↗</a>
@@ -83,7 +141,7 @@ export function DesignPanel({ ctl }: { ctl: EditorCtl }) {
 
       <PaintSection ctl={ctl} sel={sel} prop="fill" title={texts.length === sel.length ? 'Text colour' : 'Fill'} />
       <PaintSection ctl={ctl} sel={sel} prop="stroke" title="Stroke" />
-      <ShadowSection ctl={ctl} sel={sel} />
+      <EffectsSection ctl={ctl} sel={sel} />
       {sel.every((b) => b.node.type === 'image') && (
         <Section title="Image">
           <Seg label="Image fit" value={common(nodes.map((n) => n.fit ?? 'fill'))} options={[['fill', 'Fill', 'Fill the layer (crop)'], ['fit', 'Fit', 'Fit inside the layer']]} onChange={(v) => set({ fit: v === 'fill' ? null : v })} />
@@ -216,7 +274,7 @@ function TextSection({ ctl, sel }: { ctl: EditorCtl; sel: Box[] }) {
   const v = <K extends keyof DNode>(k: K, d: DNode[K]) => common(nodes.map((n) => n[k] ?? d));
   return (
     <Section title="Text">
-      <Select label="Font" value={v('fontFamily', '')} options={FONTS} onChange={(f) => set({ fontFamily: f || null })} />
+      <Select label="Font" value={v('fontFamily', '')} options={fontOptions(v('fontFamily', ''))} onChange={(f) => set({ fontFamily: f || null })} />
       <div className="row">
         <Select label="Weight" value={common(nodes.map((n) => String(n.fontWeight ?? 400)))} options={WEIGHTS} onChange={(w) => set({ fontWeight: +w === 400 ? null : +w })} />
         <NumberField label="Aa" title="Font size" value={v('fontSize', 16)} min={1} onChange={(s) => set({ fontSize: s })} />
@@ -242,13 +300,23 @@ function PaintSection({ ctl, sel, prop, title }: { ctl: EditorCtl; sel: Box[]; p
   const none = paints.every((p) => !p);
   const ids = sel.map((b) => b.id);
   const bound = common(sel.map((b) => b.node.vars?.[prop]));
+  // One gradient to edit: every selected layer has the same one.
+  const grads = sel.map((b) => (prop === 'fill' ? b.node.fill?.gradient ?? null : null));
+  const grad = grads[0] && grads.every((g) => JSON.stringify(g) === JSON.stringify(grads[0])) ? grads[0] : null;
   const add = () => ctl.setProps(ids, { [prop]: prop === 'fill' ? { color: sel.every((b) => b.node.type === 'text') ? '#000000' : '#d9d9d9' } : { color: '#000000', width: 1 } });
   const remove = () => { bindVar(ctl, sel, prop, null); ctl.setProps(ids, { [prop]: null }); };
   return (
     <Section title={title} actions={none ? <button className="icon" title={`Add ${title.toLowerCase()}`} aria-label={`Add ${title.toLowerCase()}`} onClick={add}>＋</button> : <button className="icon" title={`Remove ${title.toLowerCase()}`} aria-label={`Remove ${title.toLowerCase()}`} onClick={remove}>－</button>}>
+      {!none && prop === 'fill' && typeof bound !== 'string' && (
+        <div className="row">
+          <Select label="Fill type" value={has ? common(sel.map((b) => b.node.fill?.gradient?.type ?? 'solid')) : MIXED} options={[['solid', 'Solid'], ['linear', 'Linear gradient'], ['radial', 'Radial gradient']]}
+            onChange={(t) => { ctl.store.begin(); for (const b of sel) { const p = b.node.fill; if (!p) continue; ctl.setProps([b.id], { fill: t === 'solid' ? { ...p, gradient: null, color: p.color.slice(0, 7) } : { ...p, gradient: p.gradient ? { ...p.gradient, type: t } : gradientFrom(p.color, t) } }); } ctl.store.end(); }} />
+        </div>
+      )}
+      {!none && prop === 'fill' && typeof bound !== 'string' && grad && <GradientEditor ctl={ctl} sel={sel} g={grad} />}
       {!none && (
         <div className="row">
-          {typeof bound === 'string' ? null : <ColorField label={title} value={has ? common(paints.map((p) => p!.color)) : MIXED} onChange={(c) => { ctl.store.begin(); for (const b of sel) ctl.setProps([b.id], { [prop]: { ...(b.node[prop] as object ?? { width: 1 }), color: c } }); ctl.store.end(); }} />}
+          {typeof bound === 'string' || grad ? null : <ColorField label={title} value={has ? common(paints.map((p) => p!.color)) : MIXED} onChange={(c) => { ctl.store.begin(); for (const b of sel) ctl.setProps([b.id], { [prop]: { ...(b.node[prop] as object ?? { width: 1 }), color: c } }); ctl.store.end(); }} />}
           {prop === 'fill' && typeof bound !== 'string' && <NumberField label="%" title={`${title} opacity`} value={has ? pct(common(paints.map((p) => p!.opacity ?? 1))) : MIXED} min={0} max={100} onChange={(o) => { ctl.store.begin(); for (const b of sel) { const p = b.node.fill; if (p) ctl.setProps([b.id], { fill: { ...p, opacity: o >= 100 ? undefined : o / 100 } }); } ctl.store.end(); }} />}
           {prop === 'stroke' && <NumberField label="W" title="Stroke width" value={has ? common(paints.map((p) => p!.width ?? 1)) : MIXED} min={0} onChange={(w) => { ctl.store.begin(); for (const b of sel) { const p = b.node.stroke; if (p) ctl.setProps([b.id], { stroke: { ...p, width: w } }); } ctl.store.end(); }} />}
           <VarButton ctl={ctl} kind="color" bound={bound} onBind={(id) => bindVar(ctl, sel, prop, id)} />
@@ -258,26 +326,71 @@ function PaintSection({ ctl, sel, prop, title }: { ctl: EditorCtl; sel: Box[]; p
   );
 }
 
-function ShadowSection({ ctl, sel }: { ctl: EditorCtl; sel: Box[] }) {
-  const shadows = sel.map((b) => b.node.shadow);
-  const ids = sel.map((b) => b.id);
-  const s = shadows[0];
-  const none = shadows.every((x) => !x);
-  const upd = (p: Partial<{ x: number; y: number; blur: number; color: string }>) => { ctl.store.begin(); for (const b of sel) ctl.setProps([b.id], { shadow: { x: 0, y: 4, blur: 12, color: '#00000040', ...(b.node.shadow ?? {}), ...p } }); ctl.store.end(); };
+const EFFECT_TYPES: [Effect['type'], string][] = [['drop', 'Drop shadow'], ['inner', 'Inner shadow'], ['layer-blur', 'Layer blur'], ['bg-blur', 'Background blur']];
+const newEffect = (type: Effect['type']): Effect => (type === 'drop' || type === 'inner' ? { type, x: 0, y: type === 'drop' ? 4 : 2, blur: type === 'drop' ? 12 : 6, color: '#00000040' } : { type, radius: type === 'bg-blur' ? 16 : 4 });
+const alphaPct = (c: string) => Math.round(parseInt(c.slice(7, 9) || 'ff', 16) / 2.55);
+const withAlpha = (c: string, pctv: number) => c.slice(0, 7) + (pctv >= 100 ? '' : Math.round(pctv * 2.55).toString(16).padStart(2, '0'));
+
+/** Drop and inner shadows, layer blur and background blur, in order (the first is on top, as in CSS). */
+function EffectsSection({ ctl, sel }: { ctl: EditorCtl; sel: Box[] }) {
+  const lists = sel.map((b) => effectsOf(b.node));
+  const same = lists.every((l) => JSON.stringify(l) === JSON.stringify(lists[0]));
+  const list = same ? lists[0] : null;
+  const isText = sel.every((b) => b.node.type === 'text');
+  const write = (next: Effect[]) => { ctl.store.begin(); ctl.setProps(sel.map((b) => b.id), { effects: next.length ? next : null, shadow: null }); ctl.store.end(); };
+  const upd = (i: number, p: Record<string, unknown>) => list && write(list.map((x, j) => (j === i ? ({ ...x, ...p } as Effect) : x)));
+  const types = isText ? EFFECT_TYPES.filter(([t]) => t === 'drop' || t === 'layer-blur') : EFFECT_TYPES;
   return (
-    <Section title="Shadow" actions={none ? <button className="icon" title="Add shadow" aria-label="Add shadow" onClick={() => ctl.setProps(ids, { shadow: { x: 0, y: 4, blur: 12, color: '#00000040' } })}>＋</button> : <button className="icon" title="Remove shadow" aria-label="Remove shadow" onClick={() => ctl.setProps(ids, { shadow: null })}>－</button>}>
-      {!none && s && (
-        <>
-          <div className="grid4">
-            <NumberField label="X" title="Shadow x" value={common(shadows.map((x) => x?.x ?? 0))} onChange={(x) => upd({ x })} />
-            <NumberField label="Y" title="Shadow y" value={common(shadows.map((x) => x?.y ?? 0))} onChange={(y) => upd({ y })} />
-            <NumberField label="B" title="Shadow blur" value={common(shadows.map((x) => x?.blur ?? 0))} min={0} onChange={(blur) => upd({ blur })} />
-            <NumberField label="%" title="Shadow opacity" value={common(shadows.map((x) => Math.round(parseInt((x?.color ?? '#00000040').slice(7, 9) || 'ff', 16) / 2.55)))} min={0} max={100} onChange={(o) => upd({ color: (s.color.slice(0, 7) || '#000000') + Math.round(o * 2.55).toString(16).padStart(2, '0') })} />
+    <Section title="Effects" actions={<button className="icon" title="Add effect" aria-label="Add effect" onClick={() => write([newEffect('drop'), ...(list ?? [])])}>＋</button>}>
+      {!list ? <p className="muted small">The selected layers have different effects. ＋ gives them all the same.</p> : list.map((fx, i) => (
+        <div key={i} className={`effect${fx.hidden ? ' off' : ''}`}>
+          <div className="row">
+            <Select label="Effect type" value={fx.type} options={types} onChange={(t) => list && write(list.map((x, j) => (j === i ? { ...newEffect(t), ...('color' in x && (t === 'drop' || t === 'inner') ? { x: x.x, y: x.y, blur: x.blur, spread: x.spread, color: x.color } : {}), ...(x.hidden ? { hidden: true } : {}) } as Effect : x)))} />
+            <button className="icon" title={fx.hidden ? 'Show effect' : 'Hide effect'} aria-label={fx.hidden ? 'Show effect' : 'Hide effect'} onClick={() => upd(i, { hidden: fx.hidden ? undefined : true })}>{fx.hidden ? '◌' : '●'}</button>
+            <button className="icon" title="Remove effect" aria-label="Remove effect" onClick={() => write(list.filter((_, j) => j !== i))}>－</button>
           </div>
-          <ColorField label="Shadow" value={common(shadows.map((x) => x?.color.slice(0, 7)))} onChange={(c) => upd({ color: c + (s.color.slice(7, 9) || '40') })} />
-        </>
-      )}
+          {fx.type === 'drop' || fx.type === 'inner' ? (
+            <>
+              <div className="grid4">
+                <NumberField label="X" title="Shadow x" value={fx.x} onChange={(x) => upd(i, { x })} />
+                <NumberField label="Y" title="Shadow y" value={fx.y} onChange={(y) => upd(i, { y })} />
+                <NumberField label="B" title="Shadow blur" value={fx.blur} min={0} onChange={(blur) => upd(i, { blur })} />
+                {!isText && <NumberField label="S" title="Shadow spread" value={fx.spread ?? 0} onChange={(spread) => upd(i, { spread: spread || undefined })} />}
+              </div>
+              <div className="row">
+                <ColorField label="Shadow" value={fx.color.slice(0, 7)} onChange={(c) => upd(i, { color: c + fx.color.slice(7, 9) })} />
+                <NumberField label="%" title="Shadow opacity" value={alphaPct(fx.color)} min={0} max={100} onChange={(o) => upd(i, { color: withAlpha(fx.color, o) })} />
+              </div>
+            </>
+          ) : (
+            <NumberField label="Blur" title={fx.type === 'bg-blur' ? 'Background blur' : 'Layer blur'} value={(fx as { radius: number }).radius} min={0} onChange={(radius) => upd(i, { radius })} />
+          )}
+        </div>
+      ))}
+      {list?.some((x) => x.type === 'bg-blur') && <p className="muted small">Background blur shows through a see-through fill (lower the fill's %).</p>}
     </Section>
+  );
+}
+
+/** A gradient's type, angle and stops (for one layer, or several with the same gradient). */
+function GradientEditor({ ctl, sel, g }: { ctl: EditorCtl; sel: Box[]; g: Gradient }) {
+  const write = (next: Gradient) => { ctl.store.begin(); for (const b of sel) { const p = b.node.fill; if (p) ctl.setProps([b.id], { fill: { ...p, gradient: next, color: stopsOf(next)[0].color.slice(0, 7) } }); } ctl.store.end(); };
+  const stops = g.stops;
+  const setStop = (i: number, p: Partial<GradientStop>) => write({ ...g, stops: stops.map((s, j) => (j === i ? { ...s, ...p } : s)) });
+  return (
+    <div className="gradient">
+      <div className="gradient-bar" style={{ background: gradientCss({ ...g, type: 'linear', angle: 90 }) }} aria-hidden />
+      {g.type === 'linear' && <NumberField label="∠" title="Gradient angle (degrees; 180 runs top to bottom)" value={g.angle ?? 180} onChange={(angle) => write({ ...g, angle: ((angle % 360) + 360) % 360 })} suffix="°" />}
+      {stops.map((st, i) => (
+        <div key={i} className="row">
+          <NumberField label="At" title="Stop position (%)" value={Math.round(st.pos * 100)} min={0} max={100} suffix="%" onChange={(v) => setStop(i, { pos: v / 100 })} />
+          <ColorField label={`Stop ${i + 1}`} value={st.color.slice(0, 7)} onChange={(c) => setStop(i, { color: c + st.color.slice(7, 9) })} />
+          <NumberField label="%" title="Stop opacity" value={alphaPct(st.color)} min={0} max={100} onChange={(o) => setStop(i, { color: withAlpha(st.color, o) })} />
+          {stops.length > 2 && <button className="icon" title="Remove stop" aria-label="Remove stop" onClick={() => write({ ...g, stops: stops.filter((_, j) => j !== i) })}>－</button>}
+        </div>
+      ))}
+      <button className="link" onClick={() => { const s = stopsOf(g); const a = s[s.length - 2], b2 = s[s.length - 1]; write({ ...g, stops: [...stops, { pos: Math.round(((a.pos + b2.pos) / 2) * 100) / 100, color: b2.color }] }); }}>＋ Add stop</button>
+    </div>
   );
 }
 

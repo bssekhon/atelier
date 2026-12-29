@@ -3,7 +3,14 @@ export type NodeType = 'root' | 'page' | 'frame' | 'rect' | 'ellipse' | 'text' |
 export type Sizing = 'fixed' | 'hug' | 'fill';
 export type Transition = 'instant' | 'dissolve' | 'slide-left' | 'slide-right' | 'slide-up' | 'slide-down';
 
-export interface Paint { color: string; opacity?: number }
+/** A solid colour, or a gradient (then `color` is its first stop, for anything that only understands one colour). */
+export interface Paint { color: string; opacity?: number; gradient?: Gradient | null }
+export interface GradientStop { pos: number; color: string }
+/** Linear (angle in degrees, as CSS: 180 runs top to bottom) or radial from the centre. */
+export interface Gradient { type: 'linear' | 'radial'; angle?: number; stops: GradientStop[] }
+export type Effect =
+  | { type: 'drop' | 'inner'; x: number; y: number; blur: number; spread?: number; color: string; hidden?: boolean }
+  | { type: 'layer-blur' | 'bg-blur'; radius: number; hidden?: boolean };
 export interface Stroke { color: string; width: number }
 export interface Shadow { x: number; y: number; blur: number; color: string }
 export interface Interaction { to: string; transition: Transition; duration?: number }
@@ -16,6 +23,8 @@ export interface DNode {
   x?: number; y?: number; w?: number; h?: number;
   rotation?: number; opacity?: number; visible?: boolean; locked?: boolean;
   fill?: Paint | null; stroke?: Stroke | null; radius?: number; shadow?: Shadow | null; clip?: boolean;
+  // effects replace `shadow` once set (older files keep their one shadow there); blend: a CSS mix-blend-mode
+  effects?: Effect[] | null; blend?: string | null;
   // auto layout (frame, component, instance)
   layout?: 'none' | 'row' | 'column'; gap?: number; padT?: number; padR?: number; padB?: number; padL?: number;
   justify?: 'start' | 'center' | 'end' | 'between'; align?: 'start' | 'center' | 'end';
@@ -30,6 +39,8 @@ export interface DNode {
   componentId?: string; overrides?: Record<string, Record<string, unknown>>; description?: string;
   // variables: bindings (property → variable id) on layers; chosen modes (collection id → mode id) on pages and containers
   vars?: Record<string, string>; modes?: Record<string, string>;
+  // a linked library's copy (another file's approved components): on its page and its collections; read-only here
+  library?: { fileId: string; name: string; version?: number; assets?: Record<string, string> };
   // collections and variables
   modeList?: Mode[]; kind?: 'color' | 'number' | 'string'; values?: Record<string, unknown>;
   // prototyping
@@ -225,6 +236,15 @@ export function inverseOps(nodes: Map<string, DNode>, ops: Op[]): Op[] {
 export const SHARED = 'shared';
 
 /** Which part of a multi-site file a node belongs to: its page's site, a site node's key, else the shared design system. */
+/** The source file of a linked library's copy that a node is part of (mirrors LinkedLibraries.SourceOf), or null. */
+export function librarySource(get: (id: string | undefined) => DNode | undefined, id: string | undefined): string | null {
+  for (let n = get(id); n; n = get(n.parent)) {
+    if (n.library?.fileId) return n.library.fileId;
+    if (n.type === 'page' || n.type === 'root') return null;
+  }
+  return null;
+}
+
 export function partOf(get: (id: string | undefined) => DNode | undefined, id: string | undefined): string {
   for (let n = get(id); n; n = get(n.parent)) {
     if (n.type === 'site') return n.siteKey || SHARED;

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useReducer, useState } from 'react';
-import { api, canEdit, DesignFile, User } from '../api';
+import { api, canEdit, DesignFile, Project, User } from '../api';
 import { linkProps, navigate } from '../router';
 import { initials } from '../pages/Dashboard';
 import { Canvas, isTyping } from './Canvas';
@@ -7,6 +7,8 @@ import { EditorCtl, Tool } from './controller';
 import { LeftPanel } from './LeftPanel';
 import { DesignPanel } from './DesignPanel';
 import { PrototypePanel } from './PrototypePanel';
+import { CommentsPanel, openCount } from './Comments';
+import { LibrariesDialog, LibraryBanner } from './Libraries';
 import { CodePanel } from './CodePanel';
 import { VariablesDialog } from './Variables';
 import { ReviewDialog, summary } from './ReviewDialog';
@@ -15,7 +17,7 @@ import { Bell } from '../components/Bell';
 import { hasLayout } from '../doc/layout';
 
 const TOOLS: [Tool, string, string, string][] = [
-  ['select', '➤', 'Move', 'V'], ['frame', '#', 'Frame', 'F'], ['rect', '▭', 'Rectangle', 'R'], ['ellipse', '◯', 'Ellipse', 'O'], ['text', 'T', 'Text', 'T'], ['hand', '✋', 'Hand', 'H'],
+  ['select', '➤', 'Move', 'V'], ['frame', '#', 'Frame', 'F'], ['rect', '▭', 'Rectangle', 'R'], ['ellipse', '◯', 'Ellipse', 'O'], ['text', 'T', 'Text', 'T'], ['hand', '✋', 'Hand', 'H'], ['comment', '💬', 'Comment', 'C'],
 ];
 
 export function EditorPage({ fileId, me }: { fileId: string; me: User }) {
@@ -31,6 +33,11 @@ export function EditorPage({ fileId, me }: { fileId: string; me: User }) {
   // Handy from the browser console (and for automated checks): window.atelier.store.nodes, .selection, …
   useEffect(() => { (window as unknown as { atelier: EditorCtl }).atelier = ctl; }, [ctl]);
   useEffect(() => { api.file(fileId).then((f) => { setFile(f); document.title = `${f.name} · Atelier`; }, (e) => setError(e.message)); }, [fileId]);
+  const [project, setProject] = useState<Project | null>(null);
+  useEffect(() => {
+    if (!file?.projectId) { setProject(null); return; }
+    api.projects().then((list) => setProject(list.find((x) => x.id === file.projectId) ?? null), () => {});
+  }, [file?.projectId]);
   useKeyboard(ctl);
   useClipboard(ctl);
 
@@ -54,9 +61,9 @@ export function EditorPage({ fileId, me }: { fileId: string; me: User }) {
   return (
     <div className="editor">
       <header className="editor-top">
-        <a className="brand" {...linkProps('/')} title="All files"><span className="logo" aria-hidden>◆</span></a>
+        <a className="brand" {...linkProps(project ? `/projects/${project.id}` : '/')} title={project ? `Back to ${project.name}` : 'All files'}><span className="logo" aria-hidden>◆</span></a>
         <div className="toolbar" role="toolbar" aria-label="Tools">
-          {TOOLS.filter(([t]) => ctl.canEdit || t === 'select' || t === 'hand').map(([t, icon, label, key]) => (
+          {TOOLS.filter(([t]) => ctl.canEdit || t === 'select' || t === 'hand' || t === 'comment').map(([t, icon, label, key]) => (
             <button key={t} className={'tool' + (ctl.tool === t ? ' on' : '')} title={`${label} (${key})`} aria-label={label} aria-pressed={ctl.tool === t} onClick={() => ctl.setTool(t)}>{icon}</button>
           ))}
           {ctl.canEdit && <>
@@ -70,6 +77,7 @@ export function EditorPage({ fileId, me }: { fileId: string; me: User }) {
           </>}
         </div>
         <div className="file-title">
+          {project && <><a className="proj-crumb" {...linkProps(`/projects/${project.id}`)} title={project.private ? 'Private project' : 'Project'}>{project.private ? '🔒 ' : ''}{project.name}</a><span className="crumb-sep" aria-hidden>/</span></>}
           <button className="link-plain" onClick={rename} title={ctl.canEdit ? 'Rename' : undefined}>{file?.name ?? '…'}</button>
           {ctl.approvedView
             ? <span className="badge approved" title={ctl.versionNumber !== null ? 'An approved version from the history' : 'What viewers, the present view and Keystone see'}>{ctl.versionNumber !== null ? `Version ${ctl.versionNumber} from the history` : `Approved version${ctl.sync.approved !== null ? ` ${ctl.sync.approved}` : ''}`} · view only</span>
@@ -80,6 +88,10 @@ export function EditorPage({ fileId, me }: { fileId: string; me: User }) {
           {figmaSource && !ctl.approvedView && ctl.canEdit && <a className="small" href="#figma-update" onClick={(e) => { e.preventDefault(); setFigmaUpdate(true); }} title="Read the Figma file again and update this file's Figma layers">Update from Figma</a>}
         </div>
         <div className="grow" />
+        <div className="bp-switch" role="group" aria-label="Breakpoint" title="Design at another screen width: frames marked Responsive take that width, and layout changes inside them apply at that width only">
+          <button className={!ctl.store.breakpoint ? 'on' : ''} aria-pressed={!ctl.store.breakpoint} aria-label="Desktop" title="Desktop: the base design" onClick={() => ctl.setBreakpoint(null)}>🖥</button>
+          {ctl.breakpoints.map((b) => <button key={b.id} className={ctl.store.breakpoint?.id === b.id ? 'on' : ''} aria-pressed={ctl.store.breakpoint?.id === b.id} aria-label={b.name} onClick={() => ctl.setBreakpoint(b.id)} title={`${b.name}: up to ${b.maxWidth}px wide (shown at ${b.width}px)`}>{b.id === 'mobile' ? '📱' : b.id === 'tablet' ? '▯' : b.name}</button>)}
+        </div>
         <Bell me={me} dark />
         <div className="peers" aria-label="People here">
           {[...ctl.sync.peers.values()].map((p) => (
@@ -112,18 +124,22 @@ export function EditorPage({ fileId, me }: { fileId: string; me: User }) {
         <LeftPanel ctl={ctl} />
         <main className="canvas-area">
           {!ctl.loaded && <div className="canvas-loading">{status === 'offline' ? "Can't reach the server. Retrying…" : 'Opening…'}</div>}
+          <LibraryBanner ctl={ctl} />
           <Canvas ctl={ctl} />
         </main>
         <aside className="right-panel" aria-label="Properties">
           <div className="tabs" role="tablist">
-            {(['design', 'prototype', 'code'] as const).map((t) => <button key={t} role="tab" aria-selected={ctl.tab === t} className={ctl.tab === t ? 'on' : ''} onClick={() => ctl.setTab(t)}>{t[0].toUpperCase() + t.slice(1)}</button>)}
+            {(['design', 'prototype', 'code', 'comments'] as const).map((t) => <button key={t} role="tab" aria-selected={ctl.tab === t} className={ctl.tab === t ? 'on' : ''} onClick={() => ctl.setTab(t)}
+                {...(t === 'comments' ? { title: 'Comments', 'aria-label': `Comments${openCount(ctl) ? ` (${openCount(ctl)} open)` : ''}` } : {})}>
+                {t === 'comments' ? <>💬{openCount(ctl) ? <span className="count">{openCount(ctl)}</span> : null}</> : t[0].toUpperCase() + t.slice(1)}</button>)}
           </div>
-          {ctl.tab === 'design' ? <DesignPanel ctl={ctl} /> : ctl.tab === 'prototype' ? <PrototypePanel ctl={ctl} /> : <CodePanel ctl={ctl} />}
+          {ctl.tab === 'design' ? <DesignPanel ctl={ctl} /> : ctl.tab === 'prototype' ? <PrototypePanel ctl={ctl} /> : ctl.tab === 'code' ? <CodePanel ctl={ctl} /> : <CommentsPanel ctl={ctl} />}
         </aside>
       </div>
       <div className="toasts" aria-live="polite">{ctl.toasts.map((t) => <div key={t.id} className="toast">{t.text}</div>)}</div>
       {vars && <VariablesDialog ctl={ctl} onClose={() => setVars(false)} />}
       {review && <ReviewDialog ctl={ctl} onClose={() => setReview(false)} />}
+      {ctl.librariesOpen && <LibrariesDialog ctl={ctl} onClose={() => { ctl.librariesOpen = false; ctl.emit(); }} />}
       {figmaUpdate && figmaSource && <FigmaUpdateDialog ctl={ctl} source={figmaSource} onClose={() => setFigmaUpdate(false)} />}
     </div>
   );
@@ -174,8 +190,8 @@ function useKeyboard(ctl: EditorCtl) {
         ctl.nudge(e.key === 'ArrowLeft' ? -d : e.key === 'ArrowRight' ? d : 0, e.key === 'ArrowUp' ? -d : e.key === 'ArrowDown' ? d : 0);
         return;
       }
-      const tool: Record<string, Tool> = { v: 'select', f: 'frame', a: 'frame', r: 'rect', o: 'ellipse', t: 'text', h: 'hand' };
-      if (tool[k] && !e.altKey && !e.shiftKey && (ctl.canEdit || tool[k] === 'select' || tool[k] === 'hand')) { stop(); ctl.setTool(tool[k]); }
+      const tool: Record<string, Tool> = { v: 'select', f: 'frame', a: 'frame', r: 'rect', o: 'ellipse', t: 'text', h: 'hand', c: 'comment' };
+      if (tool[k] && !e.altKey && !e.shiftKey && (ctl.canEdit || tool[k] === 'select' || tool[k] === 'hand' || tool[k] === 'comment')) { stop(); ctl.setTool(tool[k]); }
     };
     window.addEventListener('keydown', kd);
     return () => window.removeEventListener('keydown', kd);

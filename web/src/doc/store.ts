@@ -1,7 +1,8 @@
 // The client's copy of a file. `confirmed` is the server's state as far as we've heard; `nodes` is what we show: confirmed
 // plus our own edits the server hasn't acknowledged yet (pending batches, then the outbox not yet sent). Our edits win on
 // screen until the server orders them; after that the server's order decides, the same for everyone.
-import { applyOps, DNode, DocError, inverseOps, Op, partOf, ROOT } from './model';
+import { applyOps, DNode, DocError, inverseOps, librarySource, Op, partOf, ROOT } from './model';
+import { atBreakpoint, BP_PROPS, Breakpoint, constraintOps } from './responsive';
 import { compareKeys } from './fractional';
 
 export interface Batch { id: string; ops: Op[] }
@@ -46,7 +47,70 @@ export class DocStore {
     for (const l of this.listeners) l();
   }
 
-  get(id: string | undefined) { return id ? this.nodes.get(id) : undefined; }
+  // ------------------------------------------------------------------ breakpoints
+  /**
+   * The breakpoint being designed (null: the base, desktop). Inside frames and components marked responsive, reads give the
+   * layer as it is at that width, and edits to layout properties go to that breakpoint's overrides (bp[id]).
+   */
+  breakpoint: Breakpoint | null = null;
+  private viewCache = new Map<string, DNode>();
+  private viewRevision = -1;
+  setBreakpoint(bp: Breakpoint | null) { this.breakpoint = bp; this.viewRevision = -1; this.childCacheRevision = -1; this.emit(false); }
+  /** The node as stored, without the breakpoint view. */
+  base(id: string | undefined) { return id ? this.nodes.get(id) : undefined; }
+  /** The responsive top-level frame or component a node is in (or is), if any. */
+  responsiveRoot(id: string | undefined): DNode | undefined {
+    for (let n = this.nodes.get(id ?? ''); n; n = this.nodes.get(n.parent ?? '')) {
+      const p = this.nodes.get(n.parent ?? '');
+      if (!p || p.type === 'page') return n.responsive ? n : undefined;
+    }
+    return undefined;
+  }
+
+  get(id: string | undefined) {
+    const raw = id ? this.nodes.get(id) : undefined;
+    if (!raw || !this.breakpoint) return raw;
+    if (this.viewRevision !== this.revision) { this.viewCache.clear(); this.viewRevision = this.revision; }
+    const hit = this.viewCache.get(raw.id);
+    if (hit) return hit;
+    const root = this.responsiveRoot(raw.id);
+    const v = root ? atBreakpoint(raw, this.breakpoint, root.id === raw.id) : raw;
+    this.viewCache.set(raw.id, v);
+    return v;
+  }
+
+  /**
+   * Edits as they're stored: at a breakpoint, layout properties of layers in responsive frames go to bp[breakpoint] (a value
+   * equal to the base one clears the override); in the base design, resizing a plain frame moves its layers by their constraints.
+   */
+  private rewrite(ops: Op[]): Op[] {
+    const out: Op[] = [];
+    for (const op of ops) {
+      if (op.op !== 'set') { out.push(op); continue; }
+      const raw = this.nodes.get(op.id);
+      if (!raw) { out.push(op); continue; }
+      if (!this.breakpoint) {
+        out.push(op);
+        if ((op.props.w !== undefined || op.props.h !== undefined) && (raw.type === 'frame' || raw.type === 'component') && raw.layout !== 'row' && raw.layout !== 'column' && raw.w !== undefined && raw.h !== undefined)
+          out.push(...constraintOps(this.children(raw.id), { w: raw.w, h: raw.h }, { w: op.props.w as number | undefined, h: op.props.h as number | undefined }));
+        continue;
+      }
+      if (!this.responsiveRoot(raw.id)) { out.push(op); continue; }
+      const bpId = this.breakpoint.id;
+      const all = { ...((raw.bp as Record<string, Record<string, unknown>> | undefined) ?? {}) };
+      const mine = { ...(all[bpId] ?? {}) };
+      const rest: Record<string, unknown> = {};
+      let touched = false;
+      for (const [k, v] of Object.entries(op.props)) {
+        if (!BP_PROPS.has(k)) { rest[k] = v; continue; }
+        touched = true;
+        if (v === null || v === undefined || JSON.stringify(v) === JSON.stringify(raw[k as keyof DNode])) delete mine[k]; else mine[k] = v;
+      }
+      if (touched) { if (Object.keys(mine).length) all[bpId] = mine; else delete all[bpId]; rest.bp = Object.keys(all).length ? all : null; }
+      out.push({ op: 'set', id: op.id, props: rest });
+    }
+    return out;
+  }
 
   /** Children in order (cached until the next change). */
   children(id: string): DNode[] {
@@ -63,7 +127,8 @@ export class DocStore {
       }
       this.childCacheRevision = this.revision;
     }
-    return this.childCache.get(id) ?? [];
+    const list = this.childCache.get(id) ?? [];
+    return this.breakpoint ? list.map((n) => this.get(n.id) ?? n) : list;
   }
 
   pages() { return this.children(ROOT).filter((n) => n.type === 'page'); }
@@ -86,12 +151,20 @@ export class DocStore {
    */
   change(ops: Op[], undoable = true): boolean {
     if (!ops.length) return true;
+    ops = this.rewrite(ops);
     let inverse: Op[] = [];
     if (undoable) inverse = inverseOps(this.nodes, ops);
     let structural: boolean;
     // Parts of a multi-site file this person can't change (the server refuses those edits too): checked before and after.
     const get = (id: string | undefined) => this.get(id);
     const before = this.mayChange ? ops.flatMap((op) => (op.op === 'create' ? [] : this.nodes.has(op.id) ? [partOf(get, op.id)] : [])) : [];
+    // A linked library's copy changes only through Atelier's own updates (the server refuses people's edits, as here).
+    const libraryOf = (id: string) => { const src = librarySource(get, id); return src ? [...this.nodes.values()].find((n) => n.library?.fileId === src && n.type === 'page')?.library?.name ?? 'a linked library' : null; };
+    for (const op of ops) {
+      const lib = op.op === 'create' ? (op.node.library ? 'x' : this.nodes.has(op.node.parent ?? '') ? libraryOf(op.node.parent!) : null) : op.op === 'set' && 'library' in (op.props ?? {}) ? 'x' : this.nodes.has(op.id) ? libraryOf(op.id) : null;
+      const target = op.op === 'move' ? libraryOf(op.parent) : null;
+      if (lib || target) { this.onError?.(lib === 'x' ? 'Only Atelier links libraries: use Libraries in the Assets panel.' : `This comes from ${lib ?? target}: change it in that file, then update the components here.`); return false; }
+    }
     try {
       const applied = applyOps(this.nodes, ops);
       structural = applied.structural;

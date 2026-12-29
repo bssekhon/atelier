@@ -31,9 +31,9 @@ function Pages({ ctl }: { ctl: EditorCtl }) {
   const multi = parts.length > 1;
   const addable = ctl.sites.filter((s) => !fileSites.some((f) => f.siteKey === s.key) && ctl.mayChange(s.key));
   const row = (p: DNode) => (
-    <li key={p.id} role="option" aria-selected={p.id === ctl.pageId} className={'page-row' + (p.id === ctl.pageId ? ' on' : '') + (multi ? ' indent' : '')} onClick={() => ctl.setPage(p.id)} onDoubleClick={() => ctl.mayChange(ctl.partOf(p.id)) && setRenaming(p.id)}>
-      {renaming === p.id ? <Rename value={p.name ?? ''} onDone={(v) => { setRenaming(null); if (v && v !== p.name) ctl.setProps([p.id], { name: v }); }} /> : <span className="grow">{p.name}</span>}
-      {ctl.mayChange(ctl.partOf(p.id)) && pages.length > 1 && <button className="icon tiny hover-only" title="Delete page" aria-label={`Delete page ${p.name}`} onClick={(e) => { e.stopPropagation(); ctl.deletePage(p.id); }}>✕</button>}
+    <li key={p.id} role="option" aria-selected={p.id === ctl.pageId} className={'page-row' + (p.id === ctl.pageId ? ' on' : '') + (multi ? ' indent' : '')} onClick={() => ctl.setPage(p.id)} onDoubleClick={() => ctl.mayChange(ctl.partOf(p.id)) && !p.library && setRenaming(p.id)}>
+      {renaming === p.id ? <Rename value={p.name ?? ''} onDone={(v) => { setRenaming(null); if (v && v !== p.name) ctl.setProps([p.id], { name: v }); }} /> : <span className="grow" title={p.library ? `Components from ${p.library.name} (approved version ${p.library.version}), read only here. Libraries in the Assets panel updates them.` : undefined}>{p.library ? '📚 ' : ''}{p.name}</span>}
+      {ctl.mayChange(ctl.partOf(p.id)) && pages.length > 1 && !p.library && <button className="icon tiny hover-only" title="Delete page" aria-label={`Delete page ${p.name}`} onClick={(e) => { e.stopPropagation(); ctl.deletePage(p.id); }}>✕</button>}
     </li>
   );
   return (
@@ -173,6 +173,12 @@ function Assets({ ctl }: { ctl: EditorCtl }) {
   const lib = ctl.library;
   return (
     <div className="assets">
+      {ctl.canEdit && !ctl.approvedView && (
+        <div className="libraries-row">
+          <button className="small" onClick={() => ctl.openLibraries()} title="Use components and variables from other files">📚 Libraries{ctl.libraryUpdates.length ? <span className="count" title="Updates available">{ctl.libraryUpdates.length}</span> : null}</button>
+          <span className="muted small">{ctl.linked.length ? ctl.linked.map((l) => l.name).join(', ') : 'none used'}</span>
+        </div>
+      )}
       <div className="library-box">
         <div className="small"><strong>Library</strong>{' '}
           {lib?.version ? <span className="muted">v{lib.version} · {lib.components} component{lib.components === 1 ? '' : 's'} · {lib.publishedBy} · {lib.publishedUtc ? new Date(lib.publishedUtc).toLocaleString() : ''}</span> : <span className="muted">not published yet</span>}

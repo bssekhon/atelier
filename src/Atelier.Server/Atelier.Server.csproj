@@ -12,4 +12,8 @@
     <ProjectReference Include="..\Atelier.Core\Atelier.Core.csproj" />
     <ProjectReference Include="..\Atelier.Data.SqlServer\Atelier.Data.SqlServer.csproj" Condition="'$(AtelierOffline)' != 'true'" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The "Atelier: export variables" plugin for Figma, offered as a download by the import dialog. -->
+    <EmbeddedResource Include="..\..\figma-plugin\*" LogicalName="figma-plugin/%(Filename)%(Extension)" />
+  </ItemGroup>
 </Project>

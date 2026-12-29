@@ -8,7 +8,17 @@ export const ROLES: { role: Role; about: string }[] = [
 ];
 /** sites: ["*"] for everything, else site keys and "shared" (the shared design system). */
 export interface User { id: string; userName: string; fullName: string; role: Role; color: string; enabled: boolean; sites: string[]; email: string; emailNotifications: boolean }
-export interface DesignFile { id: string; name: string; createdBy: string; createdUtc: string; updatedUtc: string; updatedBy: string; thumbnailId?: string | null }
+export interface DesignFile { id: string; name: string; createdBy: string; createdUtc: string; updatedUtc: string; updatedBy: string; thumbnailId?: string | null; projectId?: string | null }
+/** A group of files. Private ones are seen only by their members and Admins. */
+export interface Project { id: string; name: string; description: string; private: boolean; files: number; createdBy: string; createdUtc: string; updatedUtc: string; members: { id: string; name: string; role: Role }[]; canManage: boolean }
+export interface CommentMessage { id: string; byId: string; by: string; text: string; mentions: string[]; utc: string }
+/** A conversation pinned on the canvas: at (x, y) from its layer's top left, or on the page when nodeId is null. */
+export interface CommentThread { id: string; fileId: string; number: number; pageId: string; nodeId: string | null; x: number; y: number; pageX?: number; pageY?: number; resolved: boolean; resolvedBy: string; resolvedUtc?: string | null; createdUtc: string; updatedUtc: string; messages: CommentMessage[] }
+export interface CommentPlace { pageId: string; nodeId: string | null; x: number; y: number; pageX?: number; pageY?: number }
+export interface LibrarySource { id: string; name: string; components: number; approvedVersion: number; project?: string | null }
+export interface LinkedLibrary { fileId: string; name: string; version: number; latest?: number | null; canSee: boolean; components: number }
+export interface LinkResult { fileId: string; name: string; version: number; created: number; updated: number; removed: number; kept: number; components: number; images: number; warnings: string[] }
+export interface ProjectInput { name?: string; description?: string; private?: boolean; memberIds?: string[] }
 export interface Site { key: string; name: string; description: string; createdUtc?: string }
 
 export interface ChangedItem { id: string; name: string; type: string; page: string; change: 'added' | 'changed' | 'removed' }
@@ -66,7 +76,22 @@ export const api = {
   versions: (fileId: string) => call<VersionInfo[]>('GET', `/api/files/${fileId}/versions`),
   version: (fileId: string, n: number) => call<{ number: number; previous?: number | null; current: number; changes: PartChanges[] }>('GET', `/api/files/${fileId}/versions/${n}`),
   restoreVersion: (fileId: string, n: number, r: { parts: string[]; note: string; resetDraft: boolean }) => call<VersionInfo>('POST', `/api/files/${fileId}/versions/${n}/restore`, r),
-  people: () => call<Person[]>('GET', '/api/people'),
+  people: (fileId?: string) => call<Person[]>('GET', '/api/people' + (fileId ? `?fileId=${fileId}` : '')),
+  projects: () => call<Project[]>('GET', '/api/projects'),
+  libraries: (fileId: string) => call<LinkedLibrary[]>('GET', `/api/files/${fileId}/libraries`),
+  librarySources: (fileId: string) => call<LibrarySource[]>('GET', `/api/files/${fileId}/libraries/sources`),
+  linkLibrary: (fileId: string, sourceId: string) => call<LinkResult>('POST', `/api/files/${fileId}/libraries/${sourceId}`),
+  unlinkLibrary: (fileId: string, sourceId: string) => call<void>('DELETE', `/api/files/${fileId}/libraries/${sourceId}`),
+  comments: (fileId: string) => call<CommentThread[]>('GET', `/api/files/${fileId}/comments`),
+  addComment: (fileId: string, at: CommentPlace, text: string, mentions: string[]) => call<CommentThread>('POST', `/api/files/${fileId}/comments`, { ...at, text, mentions }),
+  replyComment: (fileId: string, id: string, text: string, mentions: string[]) => call<CommentThread>('POST', `/api/files/${fileId}/comments/${id}/replies`, { text, mentions }),
+  resolveComment: (fileId: string, id: string, resolved: boolean) => call<CommentThread>('PUT', `/api/files/${fileId}/comments/${id}`, { resolved }),
+  moveComment: (fileId: string, id: string, at: CommentPlace) => call<CommentThread>('PUT', `/api/files/${fileId}/comments/${id}`, at),
+  deleteCommentMessage: (fileId: string, id: string, messageId: string) => call<CommentThread | undefined>('DELETE', `/api/files/${fileId}/comments/${id}/messages/${messageId}`),
+  createProject: (p: ProjectInput) => call<Project>('POST', '/api/projects', p),
+  updateProject: (id: string, p: ProjectInput) => call<Project>('PUT', `/api/projects/${id}`, p),
+  deleteProject: (id: string) => call<void>('DELETE', `/api/projects/${id}`),
+  moveFile: (id: string, projectId: string | null) => call<DesignFile>('PUT', `/api/files/${id}/project`, { projectId }),
   sites: () => call<Site[]>('GET', '/api/sites'),
   createSite: (s: { key: string; name: string; description: string }) => call<Site>('POST', '/api/sites', s),
   updateSite: (key: string, s: { name?: string; description?: string }) => call<Site>('PUT', `/api/sites/${key}`, s),
@@ -86,12 +111,12 @@ export const api = {
   deleteUser: (id: string) => call<void>('DELETE', `/api/users/${id}`),
   files: () => call<DesignFile[]>('GET', '/api/files'),
   file: (id: string) => call<DesignFile>('GET', `/api/files/${id}`),
-  createFile: (name: string) => call<DesignFile>('POST', '/api/files', { name }),
+  createFile: (name: string, projectId?: string | null) => call<DesignFile>('POST', '/api/files', { name, projectId: projectId ?? null }),
   renameFile: (id: string, name: string) => call<DesignFile>('PUT', `/api/files/${id}`, { name }),
   deleteFile: (id: string) => call<void>('DELETE', `/api/files/${id}`),
   duplicateFile: (id: string) => call<DesignFile>('POST', `/api/files/${id}/duplicate`),
-  importFigma: (link: string, token: string, name?: string) => call<FigmaImportResult>('POST', '/api/files/figma', { link, token, name }),
-  updateFromFigma: (id: string, token: string) => call<FigmaUpdateResult>('POST', `/api/files/${id}/figma/update`, { token }),
+  importFigma: (link: string, token: string, name?: string, variables?: unknown, projectId?: string | null) => call<FigmaImportResult>('POST', '/api/files/figma', { link, token, name, variables, projectId: projectId ?? null }),
+  updateFromFigma: (id: string, token: string, variables?: unknown) => call<FigmaUpdateResult>('POST', `/api/files/${id}/figma/update`, { token, variables }),
   document: (id: string, version?: 'approved', n?: number) => call<DocJson>('GET', `/api/files/${id}/document` + (n !== undefined ? `?n=${n}` : version ? `?version=${version}` : '')),
   uploadImage: (fileId: string, file: Blob, name = 'image') => {
     const form = new FormData();

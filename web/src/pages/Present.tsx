@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Box, Layout } from '../doc/layout';
 import { canvasMeasurer, drawBoxes, ImageCache } from '../doc/render';
+import { fontsRevision, loadBrandFonts, onFontsChanged } from '../doc/fonts';
+import { breakpointsOf } from '../doc/responsive';
 import { DocStore } from '../doc/store';
 import { Sync } from '../doc/sync';
 import type { Interaction } from '../doc/model';
@@ -20,6 +22,8 @@ export function Present({ fileId }: { fileId: string }) {
     store.send = () => {};   // presenting never changes the file
     let raf = 0;
     const images = new ImageCache(() => draw());
+    const offFonts = onFontsChanged(() => draw());
+    void loadBrandFonts();
     const pageId = () => params.get('page') && store.get(params.get('page')!) ? params.get('page')! : store.pages()[0]?.id;
     const frames = () => store.children(pageId() ?? '').filter((n) => n.type === 'frame' || n.type === 'component').sort((a, b) => Number(a.type === 'component') - Number(b.type === 'component'));
     const startFrame = () => {
@@ -28,9 +32,12 @@ export function Present({ fileId }: { fileId: string }) {
       const page = store.get(pageId());
       return page?.startFrame && frames().some((f) => f.id === page.startFrame) ? page.startFrame : frames()[0]?.id ?? null;
     };
-    let layout: { L: Layout; rev: number } | null = null;
+    let layout: { L: Layout; rev: string } | null = null;
     const boxOf = (id: string) => {
-      if (!layout || layout.rev !== store.revision) { const L = new Layout(store, canvasMeasurer); L.page(pageId() ?? ''); layout = { L, rev: store.revision }; }
+      // The breakpoint for this window's width, as a browser would apply the media queries.
+      const bp = [...breakpointsOf(store.get('root'))].sort((a, b) => a.maxWidth - b.maxWidth).find((b) => window.innerWidth <= b.maxWidth) ?? null;
+      const rev = `${store.revision}|${fontsRevision}|${bp?.id ?? ''}`;
+      if (!layout || layout.rev !== rev) { const L = new Layout(store, canvasMeasurer, bp); L.page(pageId() ?? ''); layout = { L, rev }; }
       // A frame linked from another page is laid out on its own.
       return layout.L.boxes.get(id) ?? layout.L.layer(id);
     };
@@ -142,7 +149,7 @@ export function Present({ fileId }: { fileId: string }) {
       redraw();
     });
     sync.onInit = () => { if (!state.current.frame) state.current.frame = startFrame(); setReady(true); redraw(); };
-    return () => { sync.close(); c.removeEventListener('click', click); c.removeEventListener('wheel', wheel); c.removeEventListener('mousemove', mm); window.removeEventListener('keydown', key); window.removeEventListener('resize', redraw); cancelAnimationFrame(raf); };
+    return () => { offFonts(); sync.close(); c.removeEventListener('click', click); c.removeEventListener('wheel', wheel); c.removeEventListener('mousemove', mm); window.removeEventListener('keydown', key); window.removeEventListener('resize', redraw); cancelAnimationFrame(raf); };
   }, [fileId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const cur = state.current.frame ? store.get(state.current.frame) : null;

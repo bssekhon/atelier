@@ -106,17 +106,18 @@ public sealed class FigmaImportService(IAtelierStore store, RoomManager rooms, I
         if (!user.CanWorkOn(Parts.Shared)) throw new ApiException(403, "Imports go into the shared design system, which you don't have access to. Ask an admin.");
     }
 
-    public async Task<FigmaImportResult> ImportAsync(User user, string? link, string? token, string? name, CancellationToken ct = default)
+    public async Task<FigmaImportResult> ImportAsync(User user, string? link, string? token, string? name, CancellationToken ct = default, JsonObject? variablesFile = null, Guid? projectId = null)
     {
         Demand(user);
         var key = FigmaLinks.KeyOf(link) ?? throw new ApiException(400, "Paste the Figma file's link (figma.com/design/…).");
+        CheckVariablesFile(variablesFile, key);
         if (string.IsNullOrWhiteSpace(token)) throw new ApiException(400, "A Figma personal access token is needed to read the file.");
         var api = factory.Create(token.Trim());
-        var file = new DesignFile { Name = "Importing from Figma…", CreatedBy = user.Id, UpdatedBy = user.FullName };
+        var file = new DesignFile { Name = "Importing from Figma…", CreatedBy = user.Id, UpdatedBy = user.FullName, ProjectId = projectId };
         await store.SaveFileAsync(file);
         try
         {
-            var (conv, assets, images) = await BuildAsync(api, key, file.Id, new JsonObject(), ct);
+            var (conv, assets, images) = await BuildAsync(api, key, file.Id, new JsonObject(), variablesFile, null, ct);
             file.Name = string.IsNullOrWhiteSpace(name) ? conv.Name : name.Trim()[..Math.Min(200, name.Trim().Length)];
             var doc = new Document();
             doc.Nodes[Document.RootId] = new JsonObject { ["id"] = Document.RootId, ["type"] = NodeTypes.Root, ["name"] = file.Name, ["figma"] = Source(key, conv, user, assets) };
@@ -140,7 +141,7 @@ public sealed class FigmaImportService(IAtelierStore store, RoomManager rooms, I
         }
     }
 
-    public async Task<FigmaUpdateResult> UpdateAsync(User user, Guid fileId, string? token, CancellationToken ct = default)
+    public async Task<FigmaUpdateResult> UpdateAsync(User user, Guid fileId, string? token, CancellationToken ct = default, JsonObject? variablesFile = null)
     {
         Demand(user);
         _ = await store.GetFileAsync(fileId) ?? throw new ApiException(404, "There's no such file.");
@@ -148,7 +149,9 @@ public sealed class FigmaImportService(IAtelierStore store, RoomManager rooms, I
         var doc = Document.FromJson(await rooms.ReadJsonAsync(fileId, ct));
         var source = doc.Get(Document.RootId)?["figma"] as JsonObject ?? throw new ApiException(400, "This file wasn't imported from Figma.");
         var key = source["fileKey"]?.ToString() ?? throw new ApiException(400, "This file doesn't say which Figma file it came from.");
-        var (conv, assets, images) = await BuildAsync(factory.Create(token.Trim()), key, fileId, (source["assets"] as JsonObject)?.DeepClone() as JsonObject ?? [], ct);
+        CheckVariablesFile(variablesFile, key);
+        var kept = doc.Nodes.Values.Where(n => n["figmaId"] != null && n["type"]?.ToString() is "collection" or "variable").ToList();
+        var (conv, assets, images) = await BuildAsync(factory.Create(token.Trim()), key, fileId, (source["assets"] as JsonObject)?.DeepClone() as JsonObject ?? [], variablesFile, kept, ct);
         // Pages Atelier made (such as an empty first page) stay; the Figma ones are matched by id.
         var plan = FigmaSync.Plan(doc, conv.Nodes);
         var ops = plan.Ops.Select(o => o!.DeepClone()).ToList();
@@ -170,12 +173,37 @@ public sealed class FigmaImportService(IAtelierStore store, RoomManager rooms, I
     /// Reads and converts the Figma file, then fetches its pictures into the Atelier file. <paramref name="assets"/> remembers
     /// what was fetched before ("img:imageRef" and "png:sha256" → asset), so updates reuse unchanged pictures.
     /// </summary>
-    private async Task<(FigmaConversion Conv, JsonObject Assets, int Images)> BuildAsync(IFigmaApi api, string key, Guid fileId, JsonObject assets, CancellationToken ct)
+    /// <summary>The format the "Atelier: export variables" plugin saves (figma-plugin/ in the repo), or Figma's own REST answer.</summary>
+    public const string VariablesFormat = "atelier-figma-variables";
+
+    /// <summary>A variables file must look like one, and say it's from this Figma file when it says which file it's from.</summary>
+    private static void CheckVariablesFile(JsonObject? body, string key)
+    {
+        if (body is null) return;
+        if (body["format"] is JsonNode f && f.ToString() != VariablesFormat)
+            throw new ApiException(400, "That isn't a variables file from the Atelier plugin for Figma.");
+        if (body["meta"]?["variableCollections"] is not JsonObject || body["meta"]?["variables"] is not JsonObject)
+            throw new ApiException(400, "That variables file has no variables in it. Export it again with the Atelier plugin in Figma.");
+        if (body["fileKey"]?.ToString() is { Length: > 0 } fk && fk != key)
+            throw new ApiException(400, "That variables file was exported from a different Figma file.");
+    }
+
+    /// <param name="variablesFile">Variables exported with the plugin; when given, Figma's (Enterprise-only) variables endpoint isn't called.</param>
+    /// <param name="kept">On an update: the file's current Figma collections and variables, kept as they are when no variables come.</param>
+    private async Task<(FigmaConversion Conv, JsonObject Assets, int Images)> BuildAsync(IFigmaApi api, string key, Guid fileId, JsonObject assets,
+        JsonObject? variablesFile, IReadOnlyList<JsonObject>? kept, CancellationToken ct)
     {
         var file = await api.FileAsync(key, ct);
-        var variables = await api.VariablesAsync(key, ct);
-        var conv = new FigmaConverter().Convert(file, variables);
-        if (variables is null) conv.Warnings.Add("Figma didn't share the variables (they need an Enterprise seat and a token with file_variables:read), so they were left out.");
+        var variables = variablesFile ?? await api.VariablesAsync(key, ct);
+        var conv = new FigmaConverter().Convert(file, variables, kept);
+        if (variablesFile?["fileName"]?.ToString() is { Length: > 0 } fn && variablesFile["fileKey"] is null && fn != conv.Name)
+            conv.Warnings.Add($"The variables file says it's from \"{fn}\", but this Figma file is \"{conv.Name}\". Check it's the right one.");
+        if (variablesFile != null && conv.Nodes.Count(n => n["type"]?.ToString() == "variable") == 0)
+            conv.Warnings.Add("The variables file had no colour, number or text variables to bring across.");
+        if (variables is null && kept is { Count: > 0 })
+            conv.Warnings.Add("No variables came with this update, so the ones already in this file were kept as they are. To update them, export a new variables file with the Atelier plugin in Figma and add it.");
+        else if (variables is null)
+            conv.Warnings.Add("Figma only shares variables with Enterprise seats, so they were left out. To bring them, run the Atelier plugin in Figma (Export variables) and add its file under Variables file.");
         var byId = conv.Nodes.ToDictionary(n => n["id"]!.ToString());
         var fetched = 0;
         var failed = 0;

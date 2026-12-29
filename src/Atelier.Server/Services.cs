@@ -37,6 +37,73 @@ public static class Seed
 }
 
 /// <summary>Creating, renaming, copying and deleting files, and the images in them.</summary>
+/// <summary>Projects: groups of files, open to everyone or private to their members.</summary>
+public sealed class ProjectService(IAtelierStore store)
+{
+    public static string CleanName(string? name)
+    {
+        var n = (name ?? "").Trim();
+        if (n.Length == 0) throw new ApiException(400, "Give the project a name.");
+        return n.Length > 200 ? n[..200] : n;
+    }
+
+    private static string CleanDescription(string? d) { var t = (d ?? "").Trim(); return t.Length > 1000 ? t[..1000] : t; }
+
+    private async Task<List<Guid>> MembersAsync(IEnumerable<Guid>? ids, User me)
+    {
+        var known = (await store.ListUsersAsync()).Select(u => u.Id).ToHashSet();
+        // Whoever makes or changes a private project stays in it (unless an Admin, who sees everything anyway).
+        var list = (ids ?? []).Where(known.Contains).Distinct().ToList();
+        if (me.Role != Roles.Admin && !list.Contains(me.Id)) list.Insert(0, me.Id);
+        return list;
+    }
+
+    public async Task<Project> VisibleAsync(User me, Guid id) =>
+        (await store.ListProjectsAsync()).FirstOrDefault(p => p.Id == id && p.CanSee(me)) ?? throw new ApiException(404, "There's no such project.");
+
+    public async Task<Project> CreateAsync(User me, string? name, string? description, bool isPrivate, List<Guid>? memberIds)
+    {
+        if (!Roles.CanEdit(me.Role)) throw new ApiException(403, "Viewers can't make projects.");
+        var p = new Project { Name = CleanName(name), Description = CleanDescription(description), Private = isPrivate, CreatedBy = me.Id };
+        p.MemberIds = await MembersAsync(memberIds, me);
+        await store.SaveProjectAsync(p);
+        return p;
+    }
+
+    public async Task<Project> UpdateAsync(User me, Guid id, string? name, string? description, bool? isPrivate, List<Guid>? memberIds)
+    {
+        var p = await VisibleAsync(me, id);
+        if (!p.CanManage(me)) throw new ApiException(403, "Only Admins and whoever made the project can change it.");
+        if (name is not null) p.Name = CleanName(name);
+        if (description is not null) p.Description = CleanDescription(description);
+        if (isPrivate is not null) p.Private = isPrivate.Value;
+        if (memberIds is not null) p.MemberIds = await MembersAsync(memberIds, me);
+        p.UpdatedUtc = DateTime.UtcNow;
+        await store.SaveProjectAsync(p);
+        return p;
+    }
+
+    public async Task DeleteAsync(User me, Guid id)
+    {
+        var p = await VisibleAsync(me, id);
+        if (!p.CanManage(me)) throw new ApiException(403, "Only Admins and whoever made the project can delete it.");
+        await store.DeleteProjectAsync(id);
+    }
+
+    /// <summary>Where a new or moved file may go: null (no project) or a project this person sees.</summary>
+    public async Task<Guid?> TargetAsync(User me, Guid? projectId) => projectId is { } id ? (await VisibleAsync(me, id)).Id : null;
+
+    public async Task<DesignFile> MoveAsync(User me, Guid fileId, Guid? projectId)
+    {
+        var f = await store.GetFileAsync(fileId) ?? throw new ApiException(404, "There's no such file.");
+        f.ProjectId = await TargetAsync(me, projectId);
+        f.UpdatedUtc = DateTime.UtcNow;
+        f.UpdatedBy = me.FullName;
+        await store.SaveFileAsync(f);
+        return f;
+    }
+}
+
 public sealed class FileService(IAtelierStore store, RoomManager rooms, ApprovalStore approvals)
 {
     private static string Name(string? name)
@@ -46,9 +113,9 @@ public sealed class FileService(IAtelierStore store, RoomManager rooms, Approval
         return n.Length > 200 ? n[..200] : n;
     }
 
-    public async Task<DesignFile> CreateAsync(User user, string? name)
+    public async Task<DesignFile> CreateAsync(User user, string? name, Guid? projectId = null)
     {
-        var f = new DesignFile { Name = Name(name), CreatedBy = user.Id, UpdatedBy = user.FullName };
+        var f = new DesignFile { Name = Name(name), CreatedBy = user.Id, UpdatedBy = user.FullName, ProjectId = projectId };
         await store.SaveFileAsync(f);
         var json = Document.CreateNew(f.Name).ToJson();
         await store.SaveSnapshotAsync(f.Id, 0, json);
@@ -81,7 +148,7 @@ public sealed class FileService(IAtelierStore store, RoomManager rooms, Approval
         var doc = Document.FromJson(await rooms.ReadJsonAsync(id));
         // The copy's approved version is the original's approved version: copying never approves anything.
         var approved = Document.FromJson((await approvals.GetAsync(id)).Json);
-        var copy = new DesignFile { Name = Name(source.Name + " (copy)"), CreatedBy = user.Id, UpdatedBy = user.FullName };
+        var copy = new DesignFile { Name = Name(source.Name + " (copy)"), CreatedBy = user.Id, UpdatedBy = user.FullName, ProjectId = source.ProjectId };
         var map = new Dictionary<string, string>();
         foreach (var n in doc.Nodes.Values.Concat(approved.Nodes.Values).Where(n => n["assetId"] is not null))
         {

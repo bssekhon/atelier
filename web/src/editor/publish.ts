@@ -7,6 +7,8 @@ import { SHARED } from '../doc/model';
 import { canvasMeasurer, drawBoxes, ImageCache, renderPng } from '../doc/render';
 import { buildComponent, buildTokens, LibraryComponent, LibraryTokens, mergeVariants, siteView, variantOf } from '../doc/library';
 import { DocStore } from '../doc/store';
+import { loadBrandFonts } from '../doc/fonts';
+import { breakpointsOf, cssDiff } from '../doc/responsive';
 
 export function storeOf(doc: DocJson): DocStore {
   const s = new DocStore();
@@ -20,7 +22,8 @@ export interface SiteLibrary { key: string; name: string; components: string[]; 
 export async function buildLibrary(fileId: string, store: DocStore, images: ImageCache) {
   const L = new Layout(store, canvasMeasurer);
   for (const p of store.pages()) L.page(p.id);
-  const comps = [...store.nodes.values()].filter((n) => n.type === 'component');
+  // Components copied from a linked library are that library's to publish, not this file's.
+  const comps = [...store.nodes.values()].filter((n) => n.type === 'component' && !store.pageOf(n.id)?.library);
   const known = new Set(store.sites().map((s) => s.siteKey));
   const out: (LibraryComponent & { site: string | null })[] = [];
   // Components marked with the same variant set (on the same site, or shared) publish as one component with variants.
@@ -30,6 +33,12 @@ export async function buildLibrary(fileId: string, store: DocStore, images: Imag
     if (!box) continue;
     const page = store.pageOf(c.id);
     const def = buildComponent(store, box);
+    // Per breakpoint, what changes (programs reading the library wrap each in @media (max-width: …)).
+    const bps = breakpointsOf(store.get('root')).map((bp) => {
+      const at = new Layout(store, canvasMeasurer, bp).layer(c.id);
+      return at ? { id: bp.id, name: bp.name, maxWidth: bp.maxWidth, css: cssDiff(def.css, buildComponent(store, at).css) } : null;
+    }).filter((x): x is NonNullable<typeof x> => !!x && !!x.css.trim());
+    if (bps.length) def.breakpoints = bps;
     await images.ready([box]);
     const png = await renderPng(box, 2, images);
     try { def.previewAssetId = (await api.uploadImage(fileId, png, `${def.key}.png`)).id; } catch { /* a preview is nice to have */ }
@@ -44,7 +53,7 @@ export async function buildLibrary(fileId: string, store: DocStore, images: Imag
   }
   // The first variant (top left on the canvas) is the default.
   for (const { site, set, parts } of sets.values()) out.push({ ...mergeVariants(set, parts.sort((a, b) => a.y - b.y || a.x - b.x)), site });
-  const collections = store.collections();
+  const collections = store.collections().filter((c) => !c.library);
   const sites: SiteLibrary[] = store.sites().filter((s) => s.siteKey && s.siteKey !== SHARED).map((s) => {
     const view = siteView(store, s);
     return { key: s.siteKey!, name: s.name ?? s.siteKey!, components: out.filter((c) => c.site === s.siteKey).map((c) => c.id), tokens: buildTokens(view, collections.map((c) => view.get(c.id)!)) };
@@ -54,6 +63,7 @@ export async function buildLibrary(fileId: string, store: DocStore, images: Imag
 
 /** Publishes the approved version's library. Returns what the server says (version numbers). */
 export async function publishApproved(fileId: string) {
+  await loadBrandFonts();   // text is measured with the brand fonts, as on the canvas
   const doc = await api.document(fileId, 'approved');
   const approved = await api.approved(fileId);
   const store = storeOf(doc);

@@ -1,8 +1,10 @@
 // Turns the node map into boxes with absolute positions and final sizes: components drawn through their instances
 // (with overrides), variables resolved for the modes in effect, auto layout, and text wrapped into lines.
 import type { DNode, Sizing } from './model';
+import { atBreakpoint, bpSets, Breakpoint, constrain } from './responsive';
 
-export interface DocLike { get(id: string | undefined): DNode | undefined; children(id: string): DNode[] }
+/** base: the node as stored, without a breakpoint view's overrides (a DocStore showing a breakpoint gives it). */
+export interface DocLike { get(id: string | undefined): DNode | undefined; children(id: string): DNode[]; base?(id: string): DNode | undefined }
 export interface Measurer { width(text: string, font: string): number }
 export interface TextLine { text: string; x: number; y: number; w: number }
 
@@ -57,7 +59,8 @@ export class Layout {
   private measureCache = new Map<string, { w: number; h: number }>();
   boxes = new Map<string, Box>();
 
-  constructor(private doc: DocLike, private m: Measurer) {}
+  /** bp: lay out at a breakpoint (its overrides apply, responsive top-level frames take its width); null is the base design. */
+  constructor(private doc: DocLike, private m: Measurer, private bp: Breakpoint | null = null) {}
 
   /** Boxes for a page's top-level layers, in drawing order. */
   page(pageId: string): Box[] {
@@ -96,6 +99,14 @@ export class Layout {
     return this.doc.children('root').find((n) => n.type === 'site' && n.siteKey === page.site);
   }
 
+  /** The size a container's layers were placed for: its component's (an instance), else its own as stored. */
+  private designSize(item: Item): { w: number; h: number } | null {
+    const raw = item.raw.type === 'instance' ? this.doc.get(item.raw.componentId) : item.raw;
+    if (!raw) return null;
+    const b = this.doc.base?.(raw.id) ?? raw;
+    return b.w !== undefined && b.h !== undefined ? { w: b.w, h: b.h } : null;
+  }
+
   // ------------------------------------------------------------------ resolving
   private resolve(item: Item, ctx: Ctx): DNode {
     let n: DNode = item.raw;
@@ -111,6 +122,7 @@ export class Layout {
       const o = layer.overrides[layer.prefix + (item.rel ?? item.raw.id)];
       if (o) n = { ...n, ...o, id: n.id, type: n.type } as DNode;
     }
+    if (this.bp) n = atBreakpoint(n, this.bp, item.real && this.doc.get(item.raw.parent)?.type === 'page');
     if (n.vars && Object.keys(n.vars).length) n = this.applyVars(n, modesWith(ctx.modes, n), ctx.site);
     return n;
   }
@@ -125,7 +137,7 @@ export class Layout {
     for (const [prop, varId] of Object.entries(n.vars ?? {})) {
       const value = this.variableValue(varId, modes, site);
       if (value === undefined) continue;
-      if (prop === 'fill') out.fill = { ...(n.fill ?? {}), color: String(value) };
+      if (prop === 'fill') out.fill = { ...(n.fill ?? {}), color: String(value), gradient: null };
       else if (prop === 'stroke') out.stroke = { width: n.stroke?.width ?? 1, ...(n.stroke ?? {}), color: String(value) };
       else if (prop === 'text') out.text = String(value);
       else if (typeof value === 'number' || !isNaN(Number(value))) out[prop] = Number(value);
@@ -255,9 +267,22 @@ export class Layout {
     const sub: Ctx = { modes: modesWith(ctx.modes, r), depth: ctx.depth + 1, site: ctx.site };
     const kids = this.childItems(item, r).map((k) => ({ k, kr: this.resolve(k, sub) }));
     if (!hasLayout(r)) {
+      // Constraints: the size this frame was designed at (its component's, for an instance; its own without breakpoint
+      // overrides) against the size it has here.
+      const ref = this.designSize(item);
       for (const { k, kr } of kids) {
         const s = this.ownSize(k, kr, sub);
-        box.children.push(this.place(k, sub, x + (kr.x ?? 0), y + (kr.y ?? 0), s.w, s.h, box));
+        let cx = kr.x ?? 0, cy = kr.y ?? 0, cw = s.w, ch = s.h;
+        const raw = this.doc.base?.(k.raw.id) ?? k.raw;
+        if (ref && Math.abs(ref.w - w) > 0.01 && !bpSets(raw, this.bp, 'x')) {
+          const c = constrain(cx, cw, ref.w, w, kr.constraintX as string | undefined);
+          cx = c.pos; if (sizing(kr, 'x') === 'fixed') cw = c.size;
+        }
+        if (ref && Math.abs(ref.h - h) > 0.01 && !bpSets(raw, this.bp, 'y')) {
+          const c = constrain(cy, ch, ref.h, h, kr.constraintY as string | undefined);
+          cy = c.pos; if (sizing(kr, 'y') === 'fixed') ch = c.size;
+        }
+        box.children.push(this.place(k, sub, x + cx, y + cy, cw, ch, box));
       }
       return box;
     }

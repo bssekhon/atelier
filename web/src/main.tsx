@@ -12,6 +12,7 @@ import { Reviews, ReviewPage } from './pages/Reviews';
 import { Sites } from './pages/Sites';
 import { History } from './pages/History';
 import { NotificationSettings } from './pages/NotificationSettings';
+import { Fonts } from './pages/Fonts';
 import './styles.css';
 
 function App() {
@@ -32,12 +33,14 @@ function App() {
   if (route === '/users' && me.role === 'Admin') return <Users me={me} />;
   if (route === '/sites' && me.role === 'Admin') return <Sites />;
   if (route === '/notifications' && me.role === 'Admin') return <NotificationSettings />;
+  if (route === '/fonts' && me.role === 'Admin') return <Fonts />;
   const history = /^\/files\/([0-9a-f-]{36})\/history$/.exec(route);
   if (history) return <History key={history[1]} fileId={history[1]} me={me} />;
   if (route === '/reviews') return <Reviews key={path} me={me} />;
   const review = /^\/reviews\/([0-9a-f-]{36})$/.exec(route);
   if (review) return <ReviewPage key={review[1]} id={review[1]} me={me} />;
-  return <Dashboard me={me} onSignedOut={() => setMe(null)} />;
+  const project = /^\/projects\/([0-9a-f-]{36}|none)$/.exec(route);
+  return <Dashboard me={me} project={project?.[1]} onSignedOut={() => setMe(null)} />;
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

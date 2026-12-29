@@ -90,7 +90,7 @@ public class McpTests
             Assert.True((await CallAsync(mcp, user, "get_asset", new { assetId = other.Id.ToString() }))["isError"]!.GetValue<bool>());
             Assert.True((await CallAsync(mcp, user, "get_library", new { fileId = Guid.NewGuid().ToString() }))["isError"]!.GetValue<bool>());
             var list = await mcp.HandleAsync(JsonNode.Parse("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}"""), user, default);
-            Assert.Equal(5, list!["result"]!["tools"]!.AsArray().Count);
+            Assert.Equal(6, list!["result"]!["tools"]!.AsArray().Count);
         }
         finally { Directory.Delete(folder, true); }
     }

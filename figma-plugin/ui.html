@@ -1,0 +1,56 @@
+<style>
+  body { font: 12px/1.45 Inter, system-ui, sans-serif; margin: 0; padding: 14px; color: var(--figma-color-text, #222); background: var(--figma-color-bg, #fff); }
+  h1 { font-size: 13px; margin: 0 0 6px; }
+  p { margin: 0 0 10px; color: var(--figma-color-text-secondary, #666); }
+  label { display: flex; gap: 6px; align-items: flex-start; margin: 0 0 12px; }
+  button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--figma-color-border, #ccc); background: var(--figma-color-bg, #fff); color: inherit; cursor: pointer; }
+  button.primary { background: var(--figma-color-bg-brand, #0d6efd); color: var(--figma-color-text-onbrand, #fff); border-color: transparent; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  #status { margin-top: 12px; }
+  .error { color: var(--figma-color-text-danger, #c00); }
+</style>
+<h1>Export variables for Atelier</h1>
+<p>Saves this file's variables (collections, modes, values and aliases) as a JSON file. In Atelier, add it under
+  "Variables file" when you import this Figma file or update from it. Nothing is sent anywhere.</p>
+<label><input type="checkbox" id="lib" checked> Also include library variables that layers in this file use (looks through every page, slower on big files)</label>
+<div class="row"><button class="primary" id="go">Export</button><button id="close">Close</button></div>
+<div id="status"></div>
+<script>
+  var data = null;
+  var status = document.getElementById('status');
+  function name() {
+    var base = (data.fileName || 'figma').replace(/[^A-Za-z0-9 _-]+/g, '').trim() || 'figma';
+    return base + ' variables.json';
+  }
+  function download() {
+    var blob = new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name();
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+  function copy() {
+    var t = document.createElement('textarea');
+    t.value = JSON.stringify(data); document.body.appendChild(t); t.select();
+    var ok = document.execCommand('copy'); t.remove();
+    status.insertAdjacentHTML('beforeend', '<p>' + (ok ? 'Copied: paste it into Atelier.' : 'Copying was blocked: use Download.') + '</p>');
+  }
+  document.getElementById('go').onclick = function () {
+    status.innerHTML = '<p>Reading variables…</p>';
+    parent.postMessage({ pluginMessage: { type: 'export', includeLibrary: document.getElementById('lib').checked } }, '*');
+  };
+  document.getElementById('close').onclick = function () { parent.postMessage({ pluginMessage: { type: 'close' } }, '*'); };
+  onmessage = function (e) {
+    var m = e.data.pluginMessage; if (!m) return;
+    if (m.type === 'progress') status.innerHTML = '<p>' + m.text + '</p>';
+    else if (m.type === 'error') status.innerHTML = '<p class="error">' + m.text.replace(/</g, '&lt;') + '</p>';
+    else if (m.type === 'done') {
+      data = m.data;
+      var c = data.counts;
+      status.innerHTML = '<p>' + c.variables + ' variable(s) in ' + c.collections + ' collection(s)' + (c.library ? ', ' + c.library + ' from libraries' : '') + '.</p>'
+        + '<div class="row"><button class="primary" id="dl">Download file</button><button id="cp">Copy</button></div>';
+      document.getElementById('dl').onclick = download;
+      document.getElementById('cp').onclick = copy;
+      if (!c.variables) status.insertAdjacentHTML('afterbegin', '<p class="error">This file has no variables to export.</p>');
+    }
+  };
+</script>

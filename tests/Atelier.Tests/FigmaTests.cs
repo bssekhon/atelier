@@ -68,6 +68,40 @@ public class FigmaTests
     private static JsonObject N(FigmaConversion c, string figmaId) => c.Nodes.Single(n => n["id"]!.ToString() == FigmaConverter.Id(figmaId));
 
     [Fact]
+    public void Gradients_effects_and_blend_modes_come_across_as_editable_layers()
+    {
+        var file = (JsonObject)JsonNode.Parse("""
+            { "name": "Fx", "version": "1", "document": { "id": "0:0", "type": "DOCUMENT", "children": [
+              { "id": "0:1", "type": "CANVAS", "name": "Page", "children": [
+                { "id": "3:1", "type": "RECTANGLE", "name": "Card", "absoluteBoundingBox": { "x": 0, "y": 0, "width": 200, "height": 100 }, "blendMode": "MULTIPLY",
+                  "fills": [ { "type": "GRADIENT_LINEAR", "gradientHandlePositions": [ { "x": 0, "y": 0.5 }, { "x": 1, "y": 0.5 }, { "x": 0, "y": 1 } ],
+                               "gradientStops": [ { "position": 0, "color": { "r": 1, "g": 0, "b": 0, "a": 1 } }, { "position": 1, "color": { "r": 0, "g": 0, "b": 1, "a": 0.5 } } ] } ],
+                  "effects": [ { "type": "DROP_SHADOW", "offset": { "x": 0, "y": 4 }, "radius": 12, "spread": 2, "color": { "r": 0, "g": 0, "b": 0, "a": 0.25 }, "visible": true },
+                               { "type": "INNER_SHADOW", "offset": { "x": 1, "y": 1 }, "radius": 3, "color": { "r": 1, "g": 1, "b": 1, "a": 1 } },
+                               { "type": "BACKGROUND_BLUR", "radius": 20 } ] },
+                { "id": "3:2", "type": "ELLIPSE", "name": "Glow", "absoluteBoundingBox": { "x": 0, "y": 200, "width": 80, "height": 80 }, "blendMode": "LINEAR_BURN",
+                  "fills": [ { "type": "GRADIENT_RADIAL", "gradientStops": [ { "position": 0, "color": { "r": 1, "g": 1, "b": 1, "a": 1 } }, { "position": 1, "color": { "r": 1, "g": 1, "b": 1, "a": 0 } } ] } ],
+                  "effects": [ { "type": "LAYER_BLUR", "radius": 8 } ] }
+              ] } ] } }
+            """)!;
+        var c = new FigmaConverter().Convert(file, null);
+        var card = N(c, "3:1");
+        Assert.Equal("rect", card["type"]!.ToString());
+        var g = card["fill"]!["gradient"]!;
+        Assert.Equal(("linear", 90.0, "#ff0000", "#0000ff80"), (g["type"]!.ToString(), g["angle"]!.GetValue<double>(), g["stops"]![0]!["color"]!.ToString(), g["stops"]![1]!["color"]!.ToString()));
+        Assert.Equal("#ff0000", card["fill"]!["color"]!.ToString());
+        var fx = card["effects"]!.AsArray();
+        Assert.Equal(("drop", 12.0, 2.0, "#00000040"), (fx[0]!["type"]!.ToString(), fx[0]!["blur"]!.GetValue<double>(), fx[0]!["spread"]!.GetValue<double>(), fx[0]!["color"]!.ToString()));
+        Assert.Equal(("inner", "bg-blur", 10.0), (fx[1]!["type"]!.ToString(), fx[2]!["type"]!.ToString(), fx[2]!["radius"]!.GetValue<double>()));
+        Assert.Equal("multiply", card["blend"]!.ToString());
+
+        var glow = N(c, "3:2");
+        Assert.Equal(("ellipse", "radial", "layer-blur", 4.0), (glow["type"]!.ToString(), glow["fill"]!["gradient"]!["type"]!.ToString(), glow["effects"]![0]!["type"]!.ToString(), glow["effects"]![0]!["radius"]!.GetValue<double>()));
+        Assert.Null(glow["blend"]);
+        Assert.Contains(c.Warnings, w => w.Contains("Linear burn"));
+    }
+
+    [Fact]
     public void Converts_pages_layers_components_instances_and_variables()
     {
         Assert.Equal("AbCdEf123456", FigmaLinks.KeyOf("https://www.figma.com/design/AbCdEf123456/Acme-website?node-id=1-2"));
@@ -215,5 +249,80 @@ public class FigmaTests
             Assert.Equal("Hello again", doc.Get("fg-1:3")!["text"]!.ToString());
         }
         finally { Directory.Delete(folder, true); }
+    }
+
+    /// <summary>What the "Atelier: export variables" plugin saves: the REST shape plus where it came from.</summary>
+    private static JsonObject PluginFile(string? fileKey = null)
+    {
+        var v = Variables();
+        v["format"] = FigmaImportService.VariablesFormat;
+        v["version"] = 1;
+        v["fileName"] = "Acme website";
+        v["fileKey"] = fileKey;
+        return v;
+    }
+
+    [Fact]
+    public async Task Variables_come_from_a_plugin_file_without_enterprise_and_stay_through_updates_without_one()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "atelier-figma-" + Guid.NewGuid().ToString("N"));
+        var store = new FileStore(folder);
+        await store.InitializeAsync();
+        try
+        {
+            var user = new User { UserName = "dee", FullName = "Dee", Role = Roles.Designer };
+            await store.SaveUserAsync(user);
+            var fake = new FakeFigma(File(), variables: null);   // not an Enterprise seat: Figma shares no variables
+            var rooms = new RoomManager(store, NullLogger<RoomManager>.Instance);
+            var svc = new FigmaImportService(store, rooms, new Factory(fake), new ConfigurationBuilder().Build(), NullLogger<FigmaImportService>.Instance);
+            const string link = "https://www.figma.com/design/AbCdEf123456/x";
+
+            // Without a file: no variables, and the warning says how to get them.
+            var plain = await svc.ImportAsync(user, link, "t", null);
+            Assert.Equal(0, plain.Variables);
+            Assert.Contains(plain.Warnings, w => w.Contains("Atelier plugin"));
+
+            // Not a variables file, or one from another Figma file: refused before anything is made.
+            await Assert.ThrowsAsync<ApiException>(() => svc.ImportAsync(user, link, "t", null, default, new JsonObject { ["format"] = "something-else", ["meta"] = new JsonObject() }));
+            await Assert.ThrowsAsync<ApiException>(() => svc.ImportAsync(user, link, "t", null, default, new JsonObject { ["format"] = FigmaImportService.VariablesFormat }));
+            await Assert.ThrowsAsync<ApiException>(() => svc.ImportAsync(user, link, "t", null, default, PluginFile(fileKey: "OtherFile999")));
+
+            var r = await svc.ImportAsync(user, link, "t", null, default, PluginFile(fileKey: "AbCdEf123456"));
+            Assert.Equal(3, r.Variables);
+            Assert.DoesNotContain(r.Warnings, w => w.Contains("Enterprise"));
+            var doc = Document.FromJson(await rooms.ReadJsonAsync(r.File.Id));
+            Assert.Equal(FigmaConverter.Id("VariableID:1:1"), doc.Get("fg-1:3")!["vars"]!["fill"]!.ToString());
+            Assert.NotNull(doc.Get("fg-1:2")!["modes"]);
+
+            // An update without a variables file keeps them (and the layers' links to them) as they are.
+            fake.File = File(title: "Hello again");
+            var u = await svc.UpdateAsync(user, r.File.Id, "t");
+            Assert.Contains(u.Warnings, w => w.Contains("kept as they are"));
+            doc = Document.FromJson(await rooms.ReadJsonAsync(r.File.Id));
+            Assert.Equal("Hello again", doc.Get("fg-1:3")!["text"]!.ToString());
+            Assert.NotNull(doc.Get(FigmaConverter.Id("VariableID:1:2")));
+            Assert.Equal(FigmaConverter.Id("VariableID:1:1"), doc.Get("fg-1:3")!["vars"]!["fill"]!.ToString());
+            Assert.NotNull(doc.Get("fg-1:2")!["modes"]);
+
+            // With a new file, a changed value comes through.
+            var changed = PluginFile();
+            changed["meta"]!["variables"]!["VariableID:1:3"]!["valuesByMode"] = new JsonObject { ["1:0"] = 12, ["1:1"] = 12 };
+            await svc.UpdateAsync(user, r.File.Id, "t", default, changed);
+            doc = Document.FromJson(await rooms.ReadJsonAsync(r.File.Id));
+            Assert.Contains("12", doc.Get(FigmaConverter.Id("VariableID:1:3"))!["values"]!.ToJsonString());
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    [Fact]
+    public void Kept_variables_make_no_changes_when_an_update_brings_none()
+    {
+        var doc = new Document();
+        doc.Nodes[Document.RootId] = new JsonObject { ["id"] = Document.RootId, ["type"] = NodeTypes.Root, ["name"] = "x" };
+        var first = new FigmaConverter().Convert(File(), Variables());
+        doc.Apply(new JsonArray(first.Nodes.Select(n => (JsonNode)new JsonObject { ["op"] = "create", ["node"] = n.DeepClone() }).ToArray()));
+        var kept = doc.Nodes.Values.Where(n => n["figmaId"] != null && n["type"]?.ToString() is "collection" or "variable").ToList();
+        var again = new FigmaConverter().Convert(File(), null, kept);
+        Assert.Empty(FigmaSync.Plan(doc, again.Nodes).Ops);
     }
 }

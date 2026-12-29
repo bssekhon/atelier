@@ -73,6 +73,49 @@ public sealed class DesignFile
     public Guid? ThumbnailId { get; set; }
     /// <summary>The same picture of the approved version: what viewers see in the file list.</summary>
     public Guid? ApprovedThumbnailId { get; set; }
+    /// <summary>The project the file is in (null: none, so everyone with access to Atelier sees it).</summary>
+    public Guid? ProjectId { get; set; }
+}
+
+/// <summary>
+/// A group of files, such as one client or product. Open projects are seen by everyone; a private one only by its members and
+/// Admins. Seeing a file is the first check: roles and site access still decide what someone may do in it.
+/// </summary>
+public sealed class Project
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Name { get; set; } = "";
+    public string Description { get; set; } = "";
+    /// <summary>Only members (and Admins) see it and its files.</summary>
+    public bool Private { get; set; }
+    public List<Guid> MemberIds { get; set; } = [];
+    public Guid CreatedBy { get; set; }
+    public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedUtc { get; set; } = DateTime.UtcNow;
+
+    public bool CanSee(User user) => !Private || user.Role == Roles.Admin || MemberIds.Contains(user.Id);
+    /// <summary>Renaming, changing who sees it and deleting: Admins and whoever made it.</summary>
+    public bool CanManage(User user) => user.Role == Roles.Admin || (CreatedBy == user.Id && Roles.CanEdit(user.Role));
+}
+
+/// <summary>Who sees which files: a file is seen when it's in no project or in a project the person can see.</summary>
+public static class FileVisibility
+{
+    public static bool CanSee(User user, DesignFile file, IReadOnlyDictionary<Guid, Project> projects) =>
+        file.ProjectId is not { } pid || !projects.TryGetValue(pid, out var p) || p.CanSee(user);
+
+    public static async Task<Dictionary<Guid, Project>> ProjectsAsync(IAtelierStore store, CancellationToken ct = default) =>
+        (await store.ListProjectsAsync(ct)).ToDictionary(p => p.Id);
+
+    public static async Task<bool> CanSeeAsync(IAtelierStore store, User user, Guid fileId, CancellationToken ct = default) =>
+        await store.GetFileAsync(fileId, ct) is { } f && (f.ProjectId is null || CanSee(user, f, await ProjectsAsync(store, ct)));
+
+    /// <summary>The files this person sees.</summary>
+    public static async Task<List<DesignFile>> VisibleAsync(IAtelierStore store, User user, CancellationToken ct = default)
+    {
+        var projects = await ProjectsAsync(store, ct);
+        return (await store.ListFilesAsync(ct)).Where(f => CanSee(user, f, projects)).ToList();
+    }
 }
 
 public sealed class Asset
@@ -84,6 +127,59 @@ public sealed class Asset
     public int Width { get; set; }
     public int Height { get; set; }
     public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
+}
+
+/// <summary>
+/// A brand font face uploaded by an Admin (one family, weight and style per upload). Every file can use it; Atelier serves it from
+/// its own address, so the Content-Security-Policy stays as strict as before.
+/// </summary>
+public sealed class BrandFont
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Family { get; set; } = "";
+    /// <summary>100–900.</summary>
+    public int Weight { get; set; } = 400;
+    /// <summary>"normal" or "italic".</summary>
+    public string Style { get; set; } = "normal";
+    /// <summary>"woff2", "woff", "truetype" or "opentype" (the CSS format names).</summary>
+    public string Format { get; set; } = "woff2";
+    public int Bytes { get; set; }
+    public string UploadedBy { get; set; } = "";
+    public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
+    /// <summary>The font file (empty in lists).</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public byte[] Data { get; set; } = [];
+
+    public static readonly Dictionary<string, (string Ext, string Mime)> Formats = new()
+    {
+        ["woff2"] = (".woff2", "font/woff2"), ["woff"] = (".woff", "font/woff"), ["truetype"] = (".ttf", "font/ttf"), ["opentype"] = (".otf", "font/otf"),
+    };
+
+    /// <summary>The format from the file's own bytes (its name and the browser's claimed type are ignored); null if it isn't a font.</summary>
+    public static string? Sniff(byte[] d)
+    {
+        if (d.Length < 12) return null;
+        var tag = System.Text.Encoding.ASCII.GetString(d, 0, 4);
+        return tag switch
+        {
+            "wOF2" => "woff2",
+            "wOFF" => "woff",
+            "OTTO" => "opentype",
+            "true" => "truetype",
+            _ when d[0] == 0 && d[1] == 1 && d[2] == 0 && d[3] == 0 => "truetype",
+            _ => null,
+        };
+    }
+
+    /// <summary>A family name safe to put in CSS and markup: letters, digits, spaces, dashes and underscores, up to 60.</summary>
+    public static string? CleanFamily(string? family)
+    {
+        var f = System.Text.RegularExpressions.Regex.Replace((family ?? "").Trim(), @"\s+", " ");
+        return f.Length is >= 1 and <= 60 && System.Text.RegularExpressions.Regex.IsMatch(f, @"^[\p{L}\p{N} _-]+$") ? f : null;
+    }
+
+    /// <summary>The @font-face rule for this face, with <paramref name="url"/> as its source.</summary>
+    public string FontFace(string url) =>
+        $"@font-face{{font-family:\"{Family}\";src:url(\"{url}\") format(\"{Format}\");font-weight:{Weight};font-style:{Style};font-display:swap}}";
 }
 
 /// <summary>Where users, files, documents and images are kept: a folder in development, SQL Server in production.</summary>
@@ -252,6 +348,23 @@ public interface IAtelierStore
     Task SaveSiteAsync(Site site, CancellationToken ct = default);
     Task DeleteSiteAsync(string key, CancellationToken ct = default);
 
+    Task<IReadOnlyList<CommentThread>> ListCommentsAsync(Guid fileId, CancellationToken ct = default);
+    Task<CommentThread?> GetCommentAsync(Guid fileId, Guid id, CancellationToken ct = default);
+    Task SaveCommentAsync(CommentThread thread, CancellationToken ct = default);
+    Task DeleteCommentAsync(Guid fileId, Guid id, CancellationToken ct = default);
+
+    /// <summary>Every brand font, without its file.</summary>
+    Task<IReadOnlyList<BrandFont>> ListFontsAsync(CancellationToken ct = default);
+    /// <summary>One brand font with its file.</summary>
+    Task<BrandFont?> GetFontAsync(Guid id, CancellationToken ct = default);
+    Task SaveFontAsync(BrandFont font, CancellationToken ct = default);
+    Task DeleteFontAsync(Guid id, CancellationToken ct = default);
+
+    Task<IReadOnlyList<Project>> ListProjectsAsync(CancellationToken ct = default);
+    Task SaveProjectAsync(Project project, CancellationToken ct = default);
+    /// <summary>Deletes the project; its files stay, in no project.</summary>
+    Task DeleteProjectAsync(Guid id, CancellationToken ct = default);
+
     /// <summary>The latest approved version.</summary>
     Task<ApprovedVersion?> GetApprovedAsync(Guid fileId, CancellationToken ct = default);
     /// <summary>Saves a new approved version: it becomes the latest and joins the history.</summary>
@@ -282,7 +395,7 @@ public sealed class FileStore(string folder) : IAtelierStore
 
     public Task InitializeAsync(CancellationToken ct = default)
     {
-        foreach (var d in new[] { "docs", "ops", "assets", "libraries", "approved", "reviews" }) Directory.CreateDirectory(P(d));
+        foreach (var d in new[] { "docs", "ops", "assets", "libraries", "approved", "reviews", "fonts", "comments" }) Directory.CreateDirectory(P(d));
         return Task.CompletedTask;
     }
 
@@ -343,7 +456,7 @@ public sealed class FileStore(string folder) : IAtelierStore
         var list = await ReadListAsync<DesignFile>("files.json", ct);
         list.RemoveAll(f => f.Id == id);
         await WriteAsync(P("files.json"), JsonSerializer.Serialize(list, Document.Json), ct);
-        foreach (var f in new[] { P("docs", $"{id:N}.json"), P("ops", $"{id:N}.jsonl"), P("libraries", $"{id:N}.json"), P("approved", $"{id:N}.json") }) if (File.Exists(f)) File.Delete(f);
+        foreach (var f in new[] { P("docs", $"{id:N}.json"), P("ops", $"{id:N}.jsonl"), P("libraries", $"{id:N}.json"), P("approved", $"{id:N}.json"), P("comments", $"{id:N}.json") }) if (File.Exists(f)) File.Delete(f);
         if (Directory.Exists(P("approved", "history")))
             foreach (var h in Directory.EnumerateFiles(P("approved", "history"), $"{id:N}-*.json")) File.Delete(h);
         foreach (var r in Directory.EnumerateFiles(P("reviews"), "*.json"))
@@ -453,6 +566,77 @@ public sealed class FileStore(string folder) : IAtelierStore
         var list = await ReadListAsync<Site>("sites.json", ct);
         list.RemoveAll(x => x.Key == key);
         await WriteAsync(P("sites.json"), JsonSerializer.Serialize(list, Document.Json), ct);
+    }, ct);
+
+    // Comments: one file per file, holding its threads.
+    private string CommentsPath(Guid fileId) => P("comments", $"{fileId:N}.json");
+    public Task<IReadOnlyList<CommentThread>> ListCommentsAsync(Guid fileId, CancellationToken ct = default) =>
+        LockedAsync(async () => (IReadOnlyList<CommentThread>)await ReadListAsync<CommentThread>(Path.Combine("comments", $"{fileId:N}.json"), ct), ct);
+    public Task<CommentThread?> GetCommentAsync(Guid fileId, Guid id, CancellationToken ct = default) =>
+        LockedAsync(async () => (await ReadListAsync<CommentThread>(Path.Combine("comments", $"{fileId:N}.json"), ct)).FirstOrDefault(t => t.Id == id), ct);
+    public Task SaveCommentAsync(CommentThread thread, CancellationToken ct = default) => LockedAsync(async () =>
+    {
+        Directory.CreateDirectory(P("comments"));
+        var list = await ReadListAsync<CommentThread>(Path.Combine("comments", $"{thread.FileId:N}.json"), ct);
+        list.RemoveAll(t => t.Id == thread.Id);
+        list.Add(thread);
+        await WriteAsync(CommentsPath(thread.FileId), JsonSerializer.Serialize(list, Document.Json), ct);
+    }, ct);
+    public Task DeleteCommentAsync(Guid fileId, Guid id, CancellationToken ct = default) => LockedAsync(async () =>
+    {
+        var list = await ReadListAsync<CommentThread>(Path.Combine("comments", $"{fileId:N}.json"), ct);
+        list.RemoveAll(t => t.Id == id);
+        await WriteAsync(CommentsPath(fileId), JsonSerializer.Serialize(list, Document.Json), ct);
+    }, ct);
+
+    public Task<IReadOnlyList<BrandFont>> ListFontsAsync(CancellationToken ct = default) =>
+        LockedAsync(async () => (IReadOnlyList<BrandFont>)(await ReadListAsync<BrandFont>("fonts.json", ct)).OrderBy(x => x.Family, StringComparer.CurrentCultureIgnoreCase).ThenBy(x => x.Weight).ThenBy(x => x.Style).ToList(), ct);
+
+    public Task<BrandFont?> GetFontAsync(Guid id, CancellationToken ct = default) => LockedAsync(async () =>
+    {
+        var f = (await ReadListAsync<BrandFont>("fonts.json", ct)).FirstOrDefault(x => x.Id == id);
+        if (f is null || !File.Exists(P("fonts", $"{id:N}.bin"))) return null;
+        f.Data = await File.ReadAllBytesAsync(P("fonts", $"{id:N}.bin"), ct);
+        return f;
+    }, ct);
+
+    public Task SaveFontAsync(BrandFont font, CancellationToken ct = default) => LockedAsync(async () =>
+    {
+        Directory.CreateDirectory(P("fonts"));
+        if (font.Data.Length > 0) await File.WriteAllBytesAsync(P("fonts", $"{font.Id:N}.bin"), font.Data, ct);
+        var list = await ReadListAsync<BrandFont>("fonts.json", ct);
+        list.RemoveAll(x => x.Id == font.Id);
+        list.Add(font);
+        await WriteAsync(P("fonts.json"), JsonSerializer.Serialize(list, Document.Json), ct);
+    }, ct);
+
+    public Task DeleteFontAsync(Guid id, CancellationToken ct = default) => LockedAsync(async () =>
+    {
+        var list = await ReadListAsync<BrandFont>("fonts.json", ct);
+        list.RemoveAll(x => x.Id == id);
+        await WriteAsync(P("fonts.json"), JsonSerializer.Serialize(list, Document.Json), ct);
+        File.Delete(P("fonts", $"{id:N}.bin"));
+    }, ct);
+
+    public Task<IReadOnlyList<Project>> ListProjectsAsync(CancellationToken ct = default) =>
+        LockedAsync(async () => (IReadOnlyList<Project>)(await ReadListAsync<Project>("projects.json", ct)).OrderBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase).ToList(), ct);
+
+    public Task SaveProjectAsync(Project project, CancellationToken ct = default) => LockedAsync(async () =>
+    {
+        var list = await ReadListAsync<Project>("projects.json", ct);
+        list.RemoveAll(x => x.Id == project.Id);
+        list.Add(project);
+        await WriteAsync(P("projects.json"), JsonSerializer.Serialize(list, Document.Json), ct);
+    }, ct);
+
+    public Task DeleteProjectAsync(Guid id, CancellationToken ct = default) => LockedAsync(async () =>
+    {
+        var files = await ReadListAsync<DesignFile>("files.json", ct);
+        foreach (var f in files.Where(f => f.ProjectId == id)) f.ProjectId = null;
+        await WriteAsync(P("files.json"), JsonSerializer.Serialize(files, Document.Json), ct);
+        var list = await ReadListAsync<Project>("projects.json", ct);
+        list.RemoveAll(x => x.Id == id);
+        await WriteAsync(P("projects.json"), JsonSerializer.Serialize(list, Document.Json), ct);
     }, ct);
 
     public Task<ApprovedVersion?> GetApprovedAsync(Guid fileId, CancellationToken ct = default) => LockedAsync(async () =>

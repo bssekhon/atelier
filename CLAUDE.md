@@ -2,7 +2,7 @@
 
 - Separate product from Keystone CMS. Don't share code with it or mention it in the app.
 - Don't use the word "figma" anywhere (code, UI, data, docs, comments) except for the Figma import itself, which names it because it
-  reads Figma files (`Figma.cs`, `editor/Figma.tsx`, its buttons and links, `figmaId`/`figma` props, `Atelier:Figma`). Never describe
+  reads Figma files (`Figma.cs`, `editor/Figma.tsx`, `figma-plugin/`, its buttons and links, `figmaId`/`figma` props, `Atelier:Figma`). Never describe
   Atelier as like Figma.
 - Server: `src/Atelier.Server` (minimal APIs + one WebSocket per file). Engine: `src/Atelier.Core` (Document, FractionalIndex,
   Room/RoomManager, stores). SQL Server store: `src/Atelier.Data.SqlServer` (left out when building with `-p:AtelierOffline=true`).
@@ -37,3 +37,54 @@
   `Figma.cs` in Server (`IFigmaApi`/`FigmaApi`, `FigmaImportService`: new file with an empty approved version; updates through
   `RoomManager.ApplyAsServerAsync`; root prop `figma` holds the source and fetched pictures). Routes `POST /api/files/figma`,
   `POST /api/files/{id}/figma/update`. UI: `editor/Figma.tsx`. Tests: `FigmaTests.cs` (sample Figma JSON).
+- Variables without Enterprise: `figma-plugin/` (plain JS, no build) exports them in the REST `variables/local` shape plus
+  `format: "atelier-figma-variables"`, `fileName`, `fileKey` (null unless Figma gives it). Both routes take `variables`; when
+  given, the REST variables call is skipped. With no variables on an update, `FigmaConverter.Convert(…, kept)` carries the
+  file's Figma collections/variables over unchanged so `FigmaSync.Plan` doesn't delete them or unbind layers. The plugin is
+  embedded in the server and served as `GET /api/figma/plugin.zip`.
+- Projects: `Project` and `FileVisibility` in `Store.cs` (a file is seen when it's in no project or a project the person sees:
+  open, or private with them as a member, or they're an Admin); `DesignFile.ProjectId`; `ProjectService` in Server `Services.cs`;
+  `/api/projects`, `PUT /api/files/{id}/project`. Endpoint filters on the `/files` and `/reviews` groups return 404 for any
+  `{id}` the person can't see; the file and review lists, `/api/assets/{id}`, the WebSocket, MCP (`list_files`, libraries,
+  assets) and `NotificationService` recipients check `FileVisibility` too, and `NotificationEvent.Private` keeps webhooks
+  quiet. Any new route or tool that takes a file, review or asset id must check it. UI: `pages/Projects.tsx`, the sidebar in
+  `Dashboard.tsx` (routes `/projects/{id}` and `/projects/none`), the crumb in `EditorPage.tsx`. Tests: `ProjectTests.cs`.
+- Brand fonts: `BrandFont` in `Store.cs` (sniffed by bytes, family names limited so they're safe in CSS), stores keep the file
+  apart from the list; routes `/api/fonts` (list), `/api/fonts.css`, `/api/fonts/{id}/file`, Admin POST/DELETE. Client:
+  `doc/fonts.ts` (`loadBrandFonts`, `fontsRevision` — part of the canvas measurer's cache key and the controller's layout key,
+  so text is measured again once faces load; `familyValue` = `"Family", <system fallback>`), `pages/Fonts.tsx`, the Font list in
+  `DesignPanel.tsx`, `fontFaceCss` in the Code tab. `LibraryService.PublishAsync` sets the library's `fonts` from the components'
+  CSS; MCP `get_font` serves only faces the library lists. Tests: `FontTests.cs`.
+- Canvas comments: `Comments.cs` in Core (`CommentThread`/`CommentMessage`, `CommentService`; stored per file outside the
+  document — `comments/<file>.json` / `CanvasComments` table — so never diffed, reviewed or approved). A thread is pinned to a
+  top-level layer (`nodeId`, x/y from its top left) with `pageX`/`pageY` as the fallback when the layer isn't there. Routes
+  under `/api/files/{id}/comments` (the files filter covers visibility); after each change `RoomManager.SignalAsync` sends
+  `{"t":"comments"}` to the live room (`Sync.onSignal`), read-only views poll. Notifications `mentioned` / `canvas-comment` via
+  `NotificationService.CanvasCommentAsync`. `/api/people?fileId=` lists who can see a file (Viewers may call it with a fileId).
+  UI: `editor/Comments.tsx` (`CommentLayer` over the canvas, `CommentsPanel`), tool `comment` (C). Tests: `CommentTests.cs`.
+- Linked libraries (components shared across files): `Libraries.cs` in Core (`LinkedLibraries`: a source's approved shared
+  top-level components and all collections are copied with ids `LocalId(source, id)` = `lb<8 hex>-<id>`, onto a page with
+  `library: {fileId, name, version, assets}`; collections carry `library` too; references (componentId, vars, modes,
+  override paths, assetId) are remapped; `Build` diffs the copy like `FigmaSync.Plan`, keeping removed copies still used;
+  `LibraryGuard` refuses people's edits to copies, combined with `SiteGuard` through `Guards` in the WebSocket). Server
+  `Libraries.cs` (`LibraryLinkService`: sources, list with latest approved version, link/update, unlink; pictures copied into
+  the file) and routes `/api/files/{id}/libraries…`. Client: `librarySource` in `doc/model.ts` + the check in `DocStore.change`
+  mirror the guard; `editor/Libraries.tsx` (dialog, update banner); `publish.ts` leaves library copies out. Tests:
+  `LibraryLinkTests.cs`.
+- Responsive layouts: `doc/responsive.ts` (breakpoints from the root's `breakpoints` or the defaults; `BP_PROPS`, the layout
+  properties a breakpoint may change; `atBreakpoint`; `constrain` / `constraintOps`; `cssDiff` + `mediaQuery`). Layers carry
+  `constraintX`/`constraintY` and `bp: {tablet: {...}, mobile: {...}}`; top-level frames/components `responsive`. `Layout`
+  takes a breakpoint and applies `bp` itself, and in plain frames places layers by their constraints against the size the
+  frame was designed at (`designSize`: the component's for an instance, the stored size otherwise; a layer with its own `bp`
+  x/y isn't moved). `DocStore.setBreakpoint` gives a view: inside responsive roots `get`/`children` return values at that
+  breakpoint and `change()` (`rewrite`) moves `BP_PROPS` into `bp[id]` (equal to base: cleared); `base(id)` is the stored node.
+  In the base design `rewrite` also adds `constraintOps` when a plain frame's w/h change. Exports run a base `Layout` and one
+  per breakpoint and diff the CSS; `publish.ts` adds `breakpoints` to components (checked in `LibraryService`). Tests:
+  `doc/responsive.test.ts`.
+- Gradients, effects, blend: `doc/effects.ts` (`effectsOf` reads the old single `shadow` as a drop shadow; `canvasPaint`,
+  `linearLine` (CSS's gradient line), `gradientCss`, `effectsCss`); `fill.gradient` {type linear|radial, angle, stops
+  [{pos, color #rrggbb[aa]}]} with `fill.color` = first stop; `effects` [{type drop|inner, x, y, blur, spread, color} |
+  {type layer-blur|bg-blur, radius}, hidden?]; `blend` a CSS mix-blend-mode. Editing effects writes `effects` and clears
+  `shadow`. A variable bound to fill makes it solid (`layout.ts`). `render.ts` draws shadows from an off-page copy, inner
+  shadows from a ring, background blur by blurring the canvas under the shape. Figma import maps them (`Gradient`, `HexA`).
+  Keystone's CSS checks already accept the output (its test `Gradients_shadows_blurs_and_blend_modes_pass_the_css_checks`).

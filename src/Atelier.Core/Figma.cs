@@ -88,7 +88,11 @@ public sealed class FigmaConverter
         if (_warned.Add(kind)) _out.Warnings.Add(text);
     }
 
-    public FigmaConversion Convert(JsonObject file, JsonObject? variables)
+    /// <param name="kept">
+    /// When <paramref name="variables"/> is null on an update: the file's current collections and variables (those with a figmaId).
+    /// They're carried over unchanged and layers bind to them as before, so an update without variables doesn't remove them.
+    /// </param>
+    public FigmaConversion Convert(JsonObject file, JsonObject? variables, IReadOnlyList<JsonObject>? kept = null)
     {
         _out.Name = file["name"]?.ToString() ?? "Figma file";
         _out.Version = file["version"]?.ToString() ?? "";
@@ -103,7 +107,7 @@ public sealed class FigmaConverter
         }
         Find(document);
 
-        Variables(variables);
+        if (variables is null && kept is { Count: > 0 }) Keep(kept); else Variables(variables);
         foreach (var canvas in Kids(document).Where(c => Str(c["type"]) == "CANVAS"))
         {
             var pageId = Id(Str(canvas["id"])!);
@@ -164,6 +168,26 @@ public sealed class FigmaConverter
         if (skipped > 0) _out.Warnings.Add($"{skipped} true/false variable(s) were left out: Atelier variables are colours, numbers and text.");
     }
 
+    private void Keep(IReadOnlyList<JsonObject> kept)
+    {
+        foreach (var c in kept.Where(n => Str(n["type"]) == "collection" && Str(n["parent"]) == "root" && Str(n["figmaId"]) is not null).OrderBy(n => Str(n["key"]), StringComparer.Ordinal))
+        {
+            var cid = Str(c["figmaId"])!;
+            var id = Str(c["id"])!;
+            _collectionIds[cid] = id;
+            foreach (var m in (c["modeList"] as JsonArray) ?? [])
+                if (Str(m?["id"]) is { } mid && mid.StartsWith('m')) _modeIds[$"{cid}|{mid[1..]}"] = mid;
+            _out.Nodes.Add((JsonObject)c.DeepClone());
+            if (string.CompareOrdinal(Str(c["key"]), _lastKey.GetValueOrDefault("root")) > 0) _lastKey["root"] = Str(c["key"])!;
+        }
+        var cols = _collectionIds.Values.ToHashSet();
+        foreach (var v in kept.Where(n => Str(n["type"]) == "variable" && Str(n["figmaId"]) is not null && cols.Contains(Str(n["parent"]) ?? "")))
+        {
+            _varIds[Str(v["figmaId"])!] = Str(v["id"])!;
+            _out.Nodes.Add((JsonObject)v.DeepClone());
+        }
+    }
+
     /// <summary>A variable's value in a mode, following aliases to other variables (their own default mode if the mode isn't theirs).</summary>
     private static JsonNode? Resolve(JsonObject vars, JsonNode? val, string mode, int depth)
     {
@@ -198,7 +222,7 @@ public sealed class FigmaConverter
         if (type == "INSTANCE") Warn("remote", "Instances of components from other Figma files came across as plain layers (their components aren't in this file).");
 
         var render = Rendered.Contains(type) || Rotated(f) || HasMask(f)
-            || type is "RECTANGLE" or "ELLIPSE" && (Visible(f["fills"]).Count(p => Str(p["type"]) != "SOLID" && Str(p["type"]) != "IMAGE") > 0 || Visible(f["fills"]).Count() > 1 || EllipseArc(f));
+            || type is "RECTANGLE" or "ELLIPSE" && (Visible(f["fills"]).Count(p => Str(p["type"]) is not ("SOLID" or "IMAGE" or "GRADIENT_LINEAR" or "GRADIENT_RADIAL")) > 0 || Visible(f["fills"]).Count() > 1 || EllipseArc(f));
         if (type is "COMPONENT" or "COMPONENT_SET") render = false;   // components stay editable (instances refer to them)
 
         var node = new JsonObject { ["id"] = id, ["parent"] = parent, ["key"] = NextKey(parent), ["name"] = Str(f["name"]) ?? type.ToLowerInvariant(), ["figmaId"] = fid };
@@ -358,11 +382,11 @@ public sealed class FigmaConverter
         if (f["locked"]?.GetValue<bool>() == true) node["locked"] = true;
         var fills = Visible(f["fills"]).ToList();
         if (!image && fills.FirstOrDefault(p => Str(p["type"]) == "SOLID") is { } solid && Paint(solid["color"], (Num(solid["opacity"]) ?? 1)) is { } fill) node["fill"] = fill;
-        else if (!image && fills.FirstOrDefault(p => Str(p["type"])?.StartsWith("GRADIENT") == true) is { } g
-            && (g["gradientStops"] as JsonArray)?.FirstOrDefault()?["color"] is { } stop && Paint(stop, Num(g["opacity"]) ?? 1) is { } gfill)
+        else if (!image && fills.FirstOrDefault(p => Str(p["type"])?.StartsWith("GRADIENT") == true) is { } g && Gradient(g, node) is { } gfill)
         {
             node["fill"] = gfill;
-            Warn("gradient", "Gradient fills on frames became their first colour (gradients on shapes were rendered as pictures).");
+            if (Str(g["type"]) is not ("GRADIENT_LINEAR" or "GRADIENT_RADIAL"))
+                Warn("gradient", "Angular and diamond gradients on frames became radial gradients.");
         }
         if (fills.FirstOrDefault(p => Str(p["type"]) == "IMAGE") is { } imgFill && Str(imgFill["imageRef"]) is { } iref) node["figmaImage"] = iref;
         if (Visible(f["strokes"]).FirstOrDefault(p => Str(p["type"]) == "SOLID") is { } st && Num(f["strokeWeight"]) is { } sw && sw > 0
@@ -371,10 +395,27 @@ public sealed class FigmaConverter
         var radius = Num(f["cornerRadius"]) ?? ((f["rectangleCornerRadii"] as JsonArray)?.Select(x => Num(x) ?? 0).DefaultIfEmpty(0).Max());
         if (radius is > 0) node["radius"] = R(radius.Value);
         var effects = ((f["effects"] as JsonArray) ?? []).OfType<JsonObject>().Where(e => e["visible"]?.GetValue<bool>() != false).ToList();
-        if (effects.FirstOrDefault(e => Str(e["type"]) == "DROP_SHADOW") is { } sh && Paint(sh["color"], 1) is JsonObject sc)
-            node["shadow"] = new JsonObject { ["x"] = R(Num(sh["offset"]?["x"]) ?? 0), ["y"] = R(Num(sh["offset"]?["y"]) ?? 0), ["blur"] = R(Num(sh["radius"]) ?? 0), ["color"] = Css(sh["color"]) };
-        if (effects.Any(e => Str(e["type"]) is "INNER_SHADOW" or "LAYER_BLUR" or "BACKGROUND_BLUR") || effects.Count(e => Str(e["type"]) == "DROP_SHADOW") > 1)
-            Warn("effects", "Inner shadows, blurs and extra shadows were left out (Atelier has one drop shadow per layer).");
+        var fx = new JsonArray();
+        foreach (var e in effects)
+        {
+            var t = Str(e["type"]);
+            if (t is "DROP_SHADOW" or "INNER_SHADOW")
+            {
+                var sh = new JsonObject { ["type"] = t == "DROP_SHADOW" ? "drop" : "inner", ["x"] = R(Num(e["offset"]?["x"]) ?? 0), ["y"] = R(Num(e["offset"]?["y"]) ?? 0), ["blur"] = R(Num(e["radius"]) ?? 0), ["color"] = HexA(e["color"]) };
+                if (Num(e["spread"]) is { } spr && spr != 0) sh["spread"] = R(spr);
+                fx.Add(sh);
+            }
+            // Figma's blur radius is about twice CSS's blur().
+            else if (t is "LAYER_BLUR" or "BACKGROUND_BLUR" && Num(e["radius"]) is { } br && br > 0)
+                fx.Add(new JsonObject { ["type"] = t == "LAYER_BLUR" ? "layer-blur" : "bg-blur", ["radius"] = R(br / 2) });
+        }
+        if (fx.Count > 0) node["effects"] = fx;
+        if (Str(f["blendMode"]) is { } bm && bm is not ("PASS_THROUGH" or "NORMAL"))
+        {
+            var css = bm.ToLowerInvariant().Replace('_', '-');
+            if (BlendModes.Contains(css)) node["blend"] = css;
+            else Warn("blend", "Linear burn and linear dodge blend modes were left out (CSS has no match for them).");
+        }
         if (f["clipsContent"]?.GetValue<bool>() == true) node["clip"] = true;
         Sizing(node, f);
         Interaction(node, f);
@@ -497,6 +538,41 @@ public sealed class FigmaConverter
     private static string? Str(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
     private static double? Num(JsonNode? n) => n is JsonValue v && v.TryGetValue<double>(out var d) ? d : null;
     private static double R(double v) => Math.Round(v, 2);
+
+    private static readonly HashSet<string> BlendModes = ["multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn",
+        "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity"];
+
+    /// <summary>A Figma gradient fill as an Atelier paint: linear (angle from its handles) or radial, colour = first stop.</summary>
+    private static JsonObject? Gradient(JsonObject g, JsonObject node)
+    {
+        var stops = ((g["gradientStops"] as JsonArray) ?? []).OfType<JsonObject>()
+            .Select(st => new JsonObject { ["pos"] = Math.Round(Math.Clamp(Num(st["position"]) ?? 0, 0, 1), 4), ["color"] = HexA(st["color"], Num(g["opacity"]) ?? 1) }).ToList();
+        if (stops.Count == 0) return null;
+        var grad = new JsonObject { ["type"] = Str(g["type"]) == "GRADIENT_LINEAR" ? "linear" : "radial", ["stops"] = new JsonArray(stops.Select(x => (JsonNode)x).ToArray()) };
+        if (Str(g["type"]) == "GRADIENT_LINEAR")
+        {
+            var h = (g["gradientHandlePositions"] as JsonArray)?.OfType<JsonObject>().ToList();
+            var angle = 180.0;
+            if (h is { Count: >= 2 })
+            {
+                var w = Num(node["w"]) ?? 1; var hh = Num(node["h"]) ?? 1;
+                var dx = ((Num(h[1]["x"]) ?? 0) - (Num(h[0]["x"]) ?? 0)) * w;
+                var dy = ((Num(h[1]["y"]) ?? 0) - (Num(h[0]["y"]) ?? 0)) * hh;
+                if (Math.Abs(dx) + Math.Abs(dy) > 1e-9) angle = (Math.Atan2(dx, -dy) * 180 / Math.PI + 360) % 360;
+            }
+            grad["angle"] = Math.Round(angle, 2);
+        }
+        var first = stops[0]["color"]!.GetValue<string>();
+        return new JsonObject { ["color"] = first[..7], ["gradient"] = grad };
+    }
+
+    /// <summary>#rrggbb, or #rrggbbaa when see-through.</summary>
+    private static string HexA(JsonNode? color, double opacity = 1)
+    {
+        if (color is not JsonObject c) return "#000000";
+        var a = (Num(c["a"]) ?? 1) * opacity;
+        return a >= 0.999 ? Hex(c) : Hex(c) + ((int)Math.Round(Math.Clamp(a, 0, 1) * 255)).ToString("x2");
+    }
 
     private static JsonObject? Paint(JsonNode? color, double opacity)
     {

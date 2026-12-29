@@ -65,6 +65,97 @@ instance, or route each file to one instance (sticky sessions by file ID).
   file. Auto layout becomes flexbox; variables become `var(--collection-name)`; each component becomes a React component whose
   texts are props, and instances pass their overridden texts. **Export** in the Design tab saves PNG (1–4×) or SVG.
 
+## Projects
+
+Projects group files, for example one per client, product or website. The file list's sidebar has **All files**, each project
+(with its number of files) and **No project**; ＋ makes a project. Inside a project, **+ New design file** and **Import from
+Figma** put the new file there, and a file's ⋯ menu has **Move to project…**. The editor's header shows the file's project
+and links back to it.
+
+* **Who sees it:** *Everyone in Atelier* (the default), or *Only its members (and Admins)*. A private project, its files, their
+  reviews, images, published libraries (over MCP too) and live editing are hidden from everyone else: to them the file doesn't
+  exist (404). Only people who can see a file are notified about it, and webhooks (Slack, Teams, JSON) aren't told about
+  files in private projects. Members can be any role; roles and site access still decide what they can do.
+* **Who manages it:** Designers, Approvers and Admins make projects. Admins and whoever made a project rename it, change who
+  sees it and delete it; whoever changes a private project stays a member. Deleting a project keeps its files, in no project
+  (so everyone sees them).
+* **Files in no project** are seen by everyone, as before projects existed.
+
+## Brand fonts
+
+Admins add fonts under **Fonts** (file list header): upload a WOFF2, WOFF, TTF or OTF file per family, weight and style (the
+form guesses them from the file name; the same three again replace the old file). Every file can use them: text layers pick
+them from the **Font** list, marked *(brand)*, with the system font as the fallback. Atelier serves the files itself, so the
+Content-Security-Policy is unchanged. Text is measured again once the fonts have loaded, so sizes match what's drawn.
+
+* **Code tab:** CSS that uses a brand font starts with `@font-face` rules pointing at `fonts/<Family>-<weight>.woff2`;
+  download the files from the Fonts page into a `fonts` folder next to it.
+* **Libraries:** a published library lists the brand faces its components' CSS uses (`fonts`: id, family, weight, style,
+  format, mimeType), worked out by the server. MCP's `get_library` and `get_tokens` include that list, and `get_font` returns
+  a face's file (only one its library uses).
+* Only upload fonts your licence allows on the web.
+
+## Gradients, effects and blend modes
+
+* **Gradients:** in **Fill**, change **Solid** to **Linear gradient** or **Radial gradient**. Set the angle (180° runs top to
+  bottom) and each stop's position, colour and opacity; **＋ Add stop** adds one. Text can have a gradient too.
+* **Effects:** **Effects ＋** adds a drop shadow; change its type to **Inner shadow**, **Layer blur** or **Background blur**.
+  A layer can have several, each with ● to hide it and － to remove it. Shadows have x, y, blur, spread, colour and opacity.
+  Background blur blurs what's behind the layer, so give the layer a see-through fill (lower the fill's %).
+* **Blend:** in **Layer**, pick a blend mode (multiply, screen, overlay and the other CSS blend modes).
+* **In code and exports:** CSS gets `linear-gradient()`/`radial-gradient()`, `box-shadow` (with `inset` and spread),
+  `filter: blur()`, `backdrop-filter` and `mix-blend-mode`; SVG gets gradients, blur and drop-shadow filters. Older files keep
+  their one shadow until you edit the layer's effects.
+
+## Responsive layouts
+
+* **Constraints:** a layer in a frame without auto layout has a horizontal constraint (Left, Right, Centre, Left & right,
+  Scale) and a vertical one (Top, Bottom, Centre, Top & bottom, Scale) in the Design panel's **Responsive** section. They
+  decide where it goes when the frame changes size: when you resize the frame, when an instance is made bigger or smaller
+  than its component, and at a breakpoint. Exported CSS uses them (`right`, centring, `left` + `right`, percentages).
+* **Breakpoints:** the top bar's 🖥 / ▯ / 📱 switch designs at Desktop (the base), Tablet (up to 1023px, shown at 768px)
+  and Mobile (up to 767px, shown at 375px). Mark a top-level frame or component **Resizes to each breakpoint**: at a
+  breakpoint it takes that width, and changes to layout inside it (position, size, sizing, auto layout, padding, gap,
+  visibility, font size, line height, alignment, radius, constraints) apply at that width only, stored as that layer's
+  `bp` overrides. Colours, texts and images stay the same at every width. **Reset to desktop** clears a layer's changes at
+  the current breakpoint; setting a value back to the desktop one clears it too.
+* **Out of Atelier:** the Code tab writes the desktop CSS plus `@media (max-width: …)` blocks with only what changes; the
+  present view picks the breakpoint from the window's width; published library components carry `breakpoints`
+  (id, name, maxWidth, css) for programs to wrap in media queries.
+
+Canvas scroll bars show when layers are out of view: drag a bar to move around the page, or click its track to move a screenful.
+
+## Libraries: components shared across files
+
+A file can use another file's components and variables, such as a design-system file's buttons and brand tokens. In the
+**Assets** panel, **📚 Libraries** → *Add a library* lists the files you can see whose approved version has components.
+Adding one copies that file's **approved** shared components (those placed straight on its pages, with what's inside them)
+and all its variable collections into this file, on a read-only **📚 Library:** page, with their pictures copied into this
+file. Instances and variable bindings in this file use the copies, and Assets lists them under the library's page.
+
+* **Read only here:** the copies can't be edited, moved or deleted in this file (the server refuses it): change them in the
+  source file, get them approved, then update.
+* **Updates on request:** when the source approves a newer version, a banner over the canvas offers **Update components**
+  (also in Libraries). The copy is made to match as draft changes, which are reviewed and approved like any other. A
+  component removed from the source stays while this file still uses it.
+* **Removing** a library works when nothing in the file uses its components or variables.
+* Only people with access to the shared design system add, update or remove libraries. A file can't use a library that uses
+  it. Components copied from a library aren't published in this file's own library (Keystone imports them from their source).
+
+## Comments on the canvas
+
+Everyone who can see a file comments on it, Viewers included (on the approved version). Pick **💬** in the toolbar (or press
+`C`) and click the canvas: the comment is pinned to the frame under the click, so it moves with the frame (where that frame
+doesn't exist, as in an approved version that predates it, the pin stays where it was dropped). Threads have replies,
+**@mentions** (type `@` and pick someone who can see the file), **Resolve** / **Reopen** (a reply reopens a resolved thread)
+and delete (your own messages; the first message deletes the thread when nobody else has replied; Admins can delete any).
+The **💬** tab on the right lists the threads (open first; *Show resolved* for the rest) and jumps to each.
+
+People mentioned get *mentioned you*, everyone else in the thread gets *replied*, by the bell and email (only people who can
+see the file; webhooks stay quiet for private projects). Links open the file at the comment. Comments are stored apart from
+the document: they're never design changes, never need approving, and appear the same in the draft and approved views.
+Changes reach everyone with the file open at once; read-only views check every 15 seconds.
+
 ## Roles, drafts and approval
 
 | Role | Can |
@@ -189,23 +280,32 @@ Offline (no NuGet): `dotnet build tests\Atelier.Tests -p:AtelierOffline=true --c
 ## Importing from Figma
 
 **Import from Figma** (on the file list) makes a new Atelier file from a Figma file: paste the Figma file's link and a Figma
-personal access token that can read file content (and variables: those need an Enterprise seat). The token is used for that
-request only and is never saved. The Figma file isn't changed.
+personal access token that can read file content. The token is used for that request only and is never saved. The Figma
+file isn't changed.
 
 * **What comes across:** pages, frames, groups and sections (with auto layout: direction, gap, padding, alignment, hug/fill),
-  rectangles, ellipses, text (font, size, weight, line height, alignment, colour), image fills, strokes, corner radius, one drop
-  shadow, components, **component sets as variant sets** (`Button` with `Type=Primary` becomes `Button / Primary`), instances
+  rectangles, ellipses, text (font, size, weight, line height, alignment, colour), image fills, linear and radial gradients,
+  strokes, corner radius, drop and inner shadows, layer and background blur, blend modes, components, **component sets as variant sets** (`Button` with `Type=Primary` becomes `Button / Primary`), instances
   with their text, colour, visibility and image overrides, **variables with their modes** (colours, numbers and text; aliases
   followed) and the layers bound to them, and click-to-navigate prototype links.
-* **As pictures:** what Atelier can't draw (vectors and icons, rotated or masked layers, gradients on shapes) is rendered by
-  Figma and comes across as a fixed image (not a content field). Gradients on frames become their first colour; inner shadows,
-  blurs and wrapping auto layout are simplified. Instances of components from other Figma files become plain layers.
+* **As pictures:** what Atelier can't draw (vectors and icons, rotated or masked layers, angular and diamond gradients on
+  shapes) is rendered by Figma and comes across as a fixed image (not a content field). Angular and diamond gradients on frames
+  become radial; linear burn and linear dodge blend modes and wrapping auto layout are simplified. Instances of components from other Figma files become plain layers.
 * **It's a draft:** importing approves nothing. Ask for a review as usual.
 * **Linked to Figma:** the file header has **Figma ↗** (the source file) and each imported layer has **Open in Figma ↗** in the
   Design panel. **Update from Figma** reads the file again and makes this file's Figma layers match it, as live edits in the
   draft: layers are matched by their Figma id, layers added in Atelier stay (unless the Figma layer they're in is gone), and so
   do content fields, lists, slots and variant sets marked in Atelier. Changes made in Atelier to Figma layers are replaced.
   Pictures already fetched are reused.
+
+**Variables without an Enterprise seat.** Figma's API only shares variables with Enterprise seats; on other plans the layers
+come across without them. The **Atelier: export variables** plugin for Figma (`figma-plugin/`, or **Get the plugin** in the
+import dialog) reads them on any plan and saves a JSON file in the same shape as Figma's API answer. Install it once in the
+Figma **desktop app** (Plugins → Development → Import plugin from manifest), run it in the file (**Export** → **Download
+file**, or **Copy**), and add the file under **Variables file** in *Import from Figma* or *Update from Figma*. Leave "Also
+include library variables…" on when layers use team-library variables. A file says which Figma file it's from where Figma
+lets the plugin know; one from another file is refused. An update without a variables file keeps the file's variables, and
+the layers' links to them, as they are.
 
 `Atelier:Figma:ApiUrl` changes where Figma's API is (only for testing against a stand-in); images must come over https.
 
@@ -228,7 +328,7 @@ review. In the library: list fields (`type: "list"`, `itemFields`, `items`) with
 
 
 
-Vector/pen paths and boolean operations, gradients and blend modes, rotation, constraints for layers in plain (non auto
+Vector/pen paths and boolean operations, rotation, constraints for layers in plain (non auto
 layout) frames, component properties/variants, comments pinned on the canvas, plugins, and web fonts (the strict CSP allows
 system fonts only). React export passes text overrides only; other instance overrides (colours, nested instances' texts)
 are drawn on the canvas but not yet exported.

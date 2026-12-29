@@ -17,7 +17,7 @@ export function ReviewDialog({ ctl, onClose }: { ctl: EditorCtl; onClose: () => 
   const [reviewers, setReviewers] = useState<string[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  useEffect(() => { void ctl.loadDraft(); api.people().then(setPeople, () => {}); }, [ctl]);
+  useEffect(() => { void ctl.loadDraft(); api.people(ctl.fileId).then(setPeople, () => {}); }, [ctl]);
   const toggle = (list: string[], v: string) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
   const others = people.filter((p) => p.id !== ctl.me.id);
   const approvers = others.filter((p) => p.role === 'Approver' || p.role === 'Admin');

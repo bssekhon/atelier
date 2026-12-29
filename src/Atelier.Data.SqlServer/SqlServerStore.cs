@@ -35,6 +35,19 @@ public sealed class HistoryRow
     public string Json { get; set; } = "";
 }
 
+public sealed class CommentRow
+{
+    public Guid Id { get; set; }
+    public Guid FileId { get; set; }
+    public string Json { get; set; } = "";
+}
+
+public sealed class ProjectRow
+{
+    public Guid Id { get; set; }
+    public string Json { get; set; } = "";
+}
+
 public sealed class SettingRow
 {
     public string Key { get; set; } = "";
@@ -56,6 +69,9 @@ public sealed class AtelierDbContext(DbContextOptions<AtelierDbContext> options)
     public DbSet<HistoryRow> History => Set<HistoryRow>();
     public DbSet<Notification> Notifications => Set<Notification>();
     public DbSet<SettingRow> Settings => Set<SettingRow>();
+    public DbSet<ProjectRow> Projects => Set<ProjectRow>();
+    public DbSet<BrandFont> Fonts => Set<BrandFont>();
+    public DbSet<CommentRow> Comments => Set<CommentRow>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -94,6 +110,9 @@ public sealed class AtelierDbContext(DbContextOptions<AtelierDbContext> options)
         b.Entity<Notification>(e => { e.ToTable("Notifications"); e.HasKey(x => x.Id); e.HasIndex(x => new { x.UserId, x.CreatedUtc }); e.Property(x => x.Kind).HasMaxLength(40); e.Property(x => x.Title).HasMaxLength(400); e.Property(x => x.Url).HasMaxLength(400); e.Property(x => x.By).HasMaxLength(200); });
         b.Entity<SettingRow>(e => { e.ToTable("Settings"); e.HasKey(x => x.Key); e.Property(x => x.Key).HasMaxLength(100); });
         b.Entity<ReviewRow>(e => { e.ToTable("Reviews"); e.HasKey(x => x.Id); e.HasIndex(x => x.FileId); });
+        b.Entity<ProjectRow>(e => { e.ToTable("Projects"); e.HasKey(x => x.Id); });
+        b.Entity<CommentRow>(e => { e.ToTable("CanvasComments"); e.HasKey(x => x.Id); e.HasIndex(x => x.FileId); });
+        b.Entity<BrandFont>(e => { e.ToTable("Fonts"); e.HasKey(x => x.Id); e.Property(x => x.Family).HasMaxLength(60); e.Property(x => x.Style).HasMaxLength(10); e.Property(x => x.Format).HasMaxLength(10); e.Property(x => x.UploadedBy).HasMaxLength(200); });
     }
 }
 
@@ -134,6 +153,12 @@ public sealed class SqlServerStore(IDbContextFactory<AtelierDbContext> factory) 
                 CreatedUtc datetime2 NOT NULL, ReadUtc datetime2 NULL);
             IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Notifications_UserId_CreatedUtc') CREATE INDEX IX_Notifications_UserId_CreatedUtc ON Notifications (UserId, CreatedUtc);
             IF OBJECT_ID(N'Settings') IS NULL CREATE TABLE Settings ([Key] nvarchar(100) NOT NULL PRIMARY KEY, Value nvarchar(max) NOT NULL);
+            IF COL_LENGTH(N'Files', N'ProjectId') IS NULL ALTER TABLE Files ADD ProjectId uniqueidentifier NULL;
+            IF OBJECT_ID(N'Projects') IS NULL CREATE TABLE Projects (Id uniqueidentifier NOT NULL PRIMARY KEY, Json nvarchar(max) NOT NULL);
+            IF OBJECT_ID(N'CanvasComments') IS NULL CREATE TABLE CanvasComments (Id uniqueidentifier NOT NULL PRIMARY KEY, FileId uniqueidentifier NOT NULL, Json nvarchar(max) NOT NULL);
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_CanvasComments_FileId') CREATE INDEX IX_CanvasComments_FileId ON CanvasComments (FileId);
+            IF OBJECT_ID(N'Fonts') IS NULL CREATE TABLE Fonts (Id uniqueidentifier NOT NULL PRIMARY KEY, Family nvarchar(60) NOT NULL, Weight int NOT NULL,
+                Style nvarchar(10) NOT NULL, Format nvarchar(10) NOT NULL, Bytes int NOT NULL, UploadedBy nvarchar(200) NOT NULL, CreatedUtc datetime2 NOT NULL, Data varbinary(max) NOT NULL);
             """, ct);
     }
 
@@ -176,6 +201,7 @@ public sealed class SqlServerStore(IDbContextFactory<AtelierDbContext> factory) 
         await db.Approved.Where(a => a.FileId == id).ExecuteDeleteAsync(ct);
         await db.History.Where(a => a.FileId == id).ExecuteDeleteAsync(ct);
         await db.Reviews.Where(r => r.FileId == id).ExecuteDeleteAsync(ct);
+        await db.Comments.Where(r => r.FileId == id).ExecuteDeleteAsync(ct);
         return await db.Files.Where(f => f.Id == id).ExecuteDeleteAsync(ct);
     }, ct);
 
@@ -294,6 +320,49 @@ public sealed class SqlServerStore(IDbContextFactory<AtelierDbContext> factory) 
         var row = await db.Settings.FirstOrDefaultAsync(x => x.Key == "webhooks", ct);
         if (row is null) db.Settings.Add(new SettingRow { Key = "webhooks", Value = json }); else row.Value = json;
         return await db.SaveChangesAsync(ct);
+    }, ct);
+
+    public Task<IReadOnlyList<CommentThread>> ListCommentsAsync(Guid fileId, CancellationToken ct = default) => With(async db =>
+        (IReadOnlyList<CommentThread>)(await db.Comments.AsNoTracking().Where(c => c.FileId == fileId).Select(c => c.Json).ToListAsync(ct))
+            .Select(j => System.Text.Json.JsonSerializer.Deserialize<CommentThread>(j, Document.Json)!).ToList(), ct);
+    public Task<CommentThread?> GetCommentAsync(Guid fileId, Guid id, CancellationToken ct = default) => With(async db =>
+        await db.Comments.AsNoTracking().Where(c => c.Id == id && c.FileId == fileId).Select(c => c.Json).FirstOrDefaultAsync(ct) is { } j
+            ? System.Text.Json.JsonSerializer.Deserialize<CommentThread>(j, Document.Json) : null, ct);
+    public Task SaveCommentAsync(CommentThread thread, CancellationToken ct = default) => With(async db =>
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(thread, Document.Json);
+        var row = await db.Comments.FirstOrDefaultAsync(c => c.Id == thread.Id, ct);
+        if (row is null) db.Comments.Add(new CommentRow { Id = thread.Id, FileId = thread.FileId, Json = json }); else row.Json = json;
+        return await db.SaveChangesAsync(ct);
+    }, ct);
+    public Task DeleteCommentAsync(Guid fileId, Guid id, CancellationToken ct = default) => With(db => db.Comments.Where(c => c.Id == id && c.FileId == fileId).ExecuteDeleteAsync(ct), ct);
+
+    public Task<IReadOnlyList<BrandFont>> ListFontsAsync(CancellationToken ct = default) => With(async db =>
+        (IReadOnlyList<BrandFont>)await db.Fonts.AsNoTracking().OrderBy(f => f.Family).ThenBy(f => f.Weight).ThenBy(f => f.Style)
+            .Select(f => new BrandFont { Id = f.Id, Family = f.Family, Weight = f.Weight, Style = f.Style, Format = f.Format, Bytes = f.Bytes, UploadedBy = f.UploadedBy, CreatedUtc = f.CreatedUtc })
+            .ToListAsync(ct), ct);
+    public Task<BrandFont?> GetFontAsync(Guid id, CancellationToken ct = default) => With(db => db.Fonts.AsNoTracking().FirstOrDefaultAsync(f => f.Id == id, ct), ct);
+    public Task SaveFontAsync(BrandFont font, CancellationToken ct = default) => With(async db =>
+    {
+        if (await db.Fonts.AnyAsync(f => f.Id == font.Id, ct)) db.Fonts.Update(font); else db.Fonts.Add(font);
+        return await db.SaveChangesAsync(ct);
+    }, ct);
+    public Task DeleteFontAsync(Guid id, CancellationToken ct = default) => With(db => db.Fonts.Where(f => f.Id == id).ExecuteDeleteAsync(ct), ct);
+
+    public Task<IReadOnlyList<Project>> ListProjectsAsync(CancellationToken ct = default) => With(async db =>
+        (IReadOnlyList<Project>)(await db.Projects.AsNoTracking().Select(r => r.Json).ToListAsync(ct))
+            .Select(j => System.Text.Json.JsonSerializer.Deserialize<Project>(j, Document.Json)!).OrderBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase).ToList(), ct);
+    public Task SaveProjectAsync(Project project, CancellationToken ct = default) => With(async db =>
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(project, Document.Json);
+        var row = await db.Projects.FirstOrDefaultAsync(r => r.Id == project.Id, ct);
+        if (row is null) db.Projects.Add(new ProjectRow { Id = project.Id, Json = json }); else row.Json = json;
+        return await db.SaveChangesAsync(ct);
+    }, ct);
+    public Task DeleteProjectAsync(Guid id, CancellationToken ct = default) => With(async db =>
+    {
+        await db.Files.Where(f => f.ProjectId == id).ExecuteUpdateAsync(s => s.SetProperty(f => f.ProjectId, (Guid?)null), ct);
+        return await db.Projects.Where(r => r.Id == id).ExecuteDeleteAsync(ct);
     }, ct);
 
     public Task<IReadOnlyList<Review>> ListReviewsAsync(Guid? fileId, CancellationToken ct = default) => With(async db =>

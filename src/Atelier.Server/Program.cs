@@ -33,6 +33,9 @@ else
 }
 builder.Services.AddSingleton<RoomManager>();
 builder.Services.AddSingleton<FileService>();
+builder.Services.AddSingleton<ProjectService>();
+builder.Services.AddSingleton<CommentService>();
+builder.Services.AddSingleton<LibraryLinkService>();
 builder.Services.AddSingleton<AccessTokenService>();
 builder.Services.AddSingleton<LibraryService>();
 builder.Services.AddSingleton<AtelierMcpServer>();
@@ -114,6 +117,11 @@ app.Use(async (http, next) =>
         await http.Response.WriteAsJsonAsync(new { title = e.Message });
     }
     catch (ReviewService.ReviewException e)
+    {
+        http.Response.StatusCode = e.Status;
+        await http.Response.WriteAsJsonAsync(new { title = e.Message });
+    }
+    catch (CommentException e)
     {
         http.Response.StatusCode = e.Status;
         await http.Response.WriteAsJsonAsync(new { title = e.Message });
@@ -261,11 +269,17 @@ users.MapDelete("/{id:guid}", async (Guid id, ClaimsPrincipal p) =>
 });
 
 // People to ask for a review (names and roles only).
-api.MapGet("/people", async (ClaimsPrincipal p) =>
+api.MapGet("/people", async (Guid? fileId, ClaimsPrincipal p) =>
 {
     var me = await Me(p);
-    if (!Roles.CanEdit(me.Role)) throw new ApiException(403, "Viewers can't share reviews.");
-    return Results.Ok((await store.ListUsersAsync()).Where(u => u.Enabled).OrderBy(u => u.FullName).Select(u => new { u.Id, name = LibraryService.Display(u), u.Role }));
+    // Viewers see people only for a file (to @mention them in comments); the full list is for sharing reviews.
+    if (!Roles.CanEdit(me.Role) && fileId is null) throw new ApiException(403, "Viewers can't share reviews.");
+    // For a file: only the people who can see it (a private project's members and Admins).
+    var file = fileId is { } fid ? await store.GetFileAsync(fid) : null;
+    if (file != null && !await FileVisibility.CanSeeAsync(store, me, file.Id)) throw new ApiException(404, "There's no such file.");
+    var projectsById = await FileVisibility.ProjectsAsync(store);
+    return Results.Ok((await store.ListUsersAsync()).Where(u => u.Enabled && (file is null || FileVisibility.CanSee(u, file, projectsById)))
+        .OrderBy(u => u.FullName).Select(u => new { u.Id, name = LibraryService.Display(u), u.Role }));
 }).RequireAuthorization();
 
 // ---- sites of a multi-site implementation (everyone can list them; admins manage them)
@@ -290,17 +304,95 @@ sites.MapPut("/{key}", async (string key, SiteRequest req) =>
 });
 sites.MapDelete("/{key}", async (string key) => { await store.DeleteSiteAsync(key); return Results.NoContent(); });
 
+// ---- brand fonts: Admins upload them; everyone signed in uses them (served from here, so the CSP needs no change)
+api.MapGet("/fonts", async () => Results.Ok(await store.ListFontsAsync())).RequireAuthorization();
+api.MapGet("/fonts.css", async (HttpContext http) =>
+{
+    http.Response.Headers.CacheControl = "private, no-cache";
+    return Results.Text(string.Join("\n", (await store.ListFontsAsync()).Select(f => f.FontFace($"/api/fonts/{f.Id}/file"))), "text/css");
+}).RequireAuthorization();
+api.MapGet("/fonts/{id:guid}/file", async (Guid id, HttpContext http) =>
+{
+    var f = await store.GetFontAsync(id) ?? throw new ApiException(404, "There's no such font.");
+    var (ext, mime) = BrandFont.Formats[f.Format];
+    http.Response.Headers.CacheControl = "private, max-age=31536000, immutable";
+    http.Response.Headers.ContentSecurityPolicy = "default-src 'none'; sandbox";
+    return Results.File(f.Data, mime, http.Request.Query.ContainsKey("download") ? FontFileName(f) : null);
+}).RequireAuthorization();
+var fontsAdmin = api.MapGroup("/fonts").RequireAuthorization(p => p.RequireRole(Roles.Admin));
+fontsAdmin.MapPost("", async (HttpRequest request, ClaimsPrincipal p) =>
+{
+    var me = await Me(p);
+    if (!request.HasFormContentType) throw new ApiException(400, "Send the font as a form upload.");
+    var form = await request.ReadFormAsync();
+    var upload = form.Files.GetFile("file") ?? throw new ApiException(400, "Choose a font file.");
+    if (upload.Length > 10 * 1024 * 1024) throw new ApiException(413, "Font files are at most 10 MB.");
+    using var ms = new MemoryStream();
+    await upload.CopyToAsync(ms);
+    var data = ms.ToArray();
+    var format = BrandFont.Sniff(data) ?? throw new ApiException(415, "Use a WOFF2, WOFF, TTF or OTF font file.");
+    var family = BrandFont.CleanFamily(form["family"]) ?? throw new ApiException(400, "Give the family a name of letters, digits, spaces and dashes (up to 60).");
+    var weight = int.TryParse(form["weight"], out var w) && w is >= 100 and <= 900 && w % 100 == 0 ? w : throw new ApiException(400, "The weight is 100, 200, … 900.");
+    var style = form["style"].ToString() == "italic" ? "italic" : "normal";
+    // The same family, weight and style again replaces the old file.
+    foreach (var old in (await store.ListFontsAsync()).Where(f => string.Equals(f.Family, family, StringComparison.OrdinalIgnoreCase) && f.Weight == weight && f.Style == style))
+        await store.DeleteFontAsync(old.Id);
+    var font = new BrandFont { Family = family, Weight = weight, Style = style, Format = format, Bytes = data.Length, Data = data, UploadedBy = LibraryService.Display(me) };
+    await store.SaveFontAsync(font);
+    return Results.Ok(font);
+});
+fontsAdmin.MapDelete("/{id:guid}", async (Guid id) => { await store.DeleteFontAsync(id); return Results.NoContent(); });
+
+// ---- projects: groups of files, open to everyone or private to their members (Admins see all)
+var projects = api.MapGroup("/projects").RequireAuthorization();
+projects.MapGet("", async (ClaimsPrincipal p) =>
+{
+    var me = await Me(p);
+    var all = await store.ListProjectsAsync();
+    var counts = (await store.ListFilesAsync()).Where(f => f.ProjectId != null).GroupBy(f => f.ProjectId!.Value).ToDictionary(g => g.Key, g => g.Count());
+    var people = (await store.ListUsersAsync()).ToDictionary(u => u.Id);
+    return Results.Ok(all.Where(x => x.CanSee(me)).Select(x => ProjectView.Of(x, me, counts.GetValueOrDefault(x.Id), people)));
+});
+projects.MapPost("", async (ProjectRequest req, ClaimsPrincipal p, ProjectService svc) =>
+{
+    var me = await Me(p);
+    var x = await svc.CreateAsync(me, req.Name, req.Description, req.Private ?? false, req.MemberIds);
+    return Results.Ok(ProjectView.Of(x, me, 0, (await store.ListUsersAsync()).ToDictionary(u => u.Id)));
+});
+projects.MapPut("/{id:guid}", async (Guid id, ProjectRequest req, ClaimsPrincipal p, ProjectService svc) =>
+{
+    var me = await Me(p);
+    var x = await svc.UpdateAsync(me, id, req.Name, req.Description, req.Private, req.MemberIds);
+    var count = (await store.ListFilesAsync()).Count(f => f.ProjectId == id);
+    return Results.Ok(ProjectView.Of(x, me, count, (await store.ListUsersAsync()).ToDictionary(u => u.Id)));
+});
+projects.MapDelete("/{id:guid}", async (Guid id, ClaimsPrincipal p, ProjectService svc) => { await svc.DeleteAsync(await Me(p), id); return Results.NoContent(); });
+
 // ---- files
 var files = api.MapGroup("/files").RequireAuthorization();
+// A file in a private project is "no such file" to anyone who can't see the project, on every /files/{id} route.
+files.AddEndpointFilter(async (ctx, next) =>
+{
+    if (ctx.HttpContext.Request.RouteValues.TryGetValue("id", out var raw) && Guid.TryParse(raw?.ToString(), out var fid)
+        && !await FileVisibility.CanSeeAsync(store, await Me(ctx.HttpContext.User), fid))
+        throw new ApiException(404, "There's no such file.");
+    return await next(ctx);
+});
 files.MapGet("", async (ClaimsPrincipal p) =>
 {
     var me = await Me(p);
-    var list = (await store.ListFilesAsync()).OrderByDescending(f => f.UpdatedUtc).ToList();
+    var list = (await FileVisibility.VisibleAsync(store, me)).OrderByDescending(f => f.UpdatedUtc).ToList();
     // Viewers see the approved version, pictures included.
     if (!Roles.CanEdit(me.Role)) foreach (var f in list) f.ThumbnailId = f.ApprovedThumbnailId;
     return Results.Ok(list);
 });
-files.MapPost("", async (FileRequest req, ClaimsPrincipal p, FileService svc) => Results.Ok(await svc.CreateAsync(await Editor(p), req.Name)));
+files.MapPost("", async (FileRequest req, ClaimsPrincipal p, FileService svc, ProjectService projectSvc) =>
+{
+    var me = await Editor(p);
+    return Results.Ok(await svc.CreateAsync(me, req.Name, await projectSvc.TargetAsync(me, req.ProjectId)));
+});
+files.MapPut("/{id:guid}/project", async (Guid id, MoveRequest req, ClaimsPrincipal p, ProjectService projectSvc) =>
+    Results.Ok(await projectSvc.MoveAsync(await Editor(p), id, req.ProjectId)));
 files.MapGet("/{id:guid}", async (Guid id) => Results.Ok(await store.GetFileAsync(id) ?? throw new ApiException(404, "There's no such file.")));
 files.MapPut("/{id:guid}", async (Guid id, FileRequest req, ClaimsPrincipal p, FileService svc) => Results.Ok(await svc.RenameAsync(await Editor(p), id, req.Name)));
 files.MapDelete("/{id:guid}", async (Guid id, ClaimsPrincipal p, FileService svc) =>
@@ -311,10 +403,56 @@ files.MapDelete("/{id:guid}", async (Guid id, ClaimsPrincipal p, FileService svc
     return Results.NoContent();
 });
 // Figma: a new file from a Figma file, and updating a file from its Figma source (the token is used once, never stored).
-files.MapPost("/figma", async (FigmaImportRequest req, ClaimsPrincipal p, FigmaImportService figma, CancellationToken ct) =>
-    Results.Ok(await figma.ImportAsync(await Editor(p), req.Link, req.Token, req.Name, ct)));
+files.MapPost("/figma", async (FigmaImportRequest req, ClaimsPrincipal p, FigmaImportService figma, ProjectService projectSvc, CancellationToken ct) =>
+{
+    var me = await Editor(p);
+    return Results.Ok(await figma.ImportAsync(me, req.Link, req.Token, req.Name, ct, req.Variables, await projectSvc.TargetAsync(me, req.ProjectId)));
+});
 files.MapPost("/{id:guid}/figma/update", async (Guid id, FigmaUpdateRequest req, ClaimsPrincipal p, FigmaImportService figma, CancellationToken ct) =>
-    Results.Ok(await figma.UpdateAsync(await Editor(p), id, req.Token, ct)));
+    Results.Ok(await figma.UpdateAsync(await Editor(p), id, req.Token, ct, req.Variables)));
+// The plugin for Figma that exports variables on any plan (figma-plugin/ in the repo), as a zip to import in Figma's desktop app.
+api.MapGet("/figma/plugin.zip", () =>
+{
+    var asm = typeof(FigmaImportService).Assembly;
+    var ms = new MemoryStream();
+    using (var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        foreach (var name in asm.GetManifestResourceNames().Where(n => n.StartsWith("figma-plugin/")))
+        {
+            using var src = asm.GetManifestResourceStream(name)!;
+            using var dst = zip.CreateEntry("atelier-export-variables/" + name["figma-plugin/".Length..]).Open();
+            src.CopyTo(dst);
+        }
+    return Results.File(ms.ToArray(), "application/zip", "atelier-export-variables.zip");
+}).RequireAuthorization();
+// ---- canvas comments (everyone who sees the file, Viewers too); the files filter above hides private projects' files
+async Task<IResult> CommentsChanged(Guid fileId, RoomManager rooms, object? result)
+{
+    await rooms.SignalAsync(fileId, "{\"t\":\"comments\"}");
+    return result is null ? Results.NoContent() : Results.Ok(result);
+}
+files.MapGet("/{id:guid}/comments", async (Guid id, ClaimsPrincipal p, CommentService comments) => Results.Ok(await comments.ListAsync(await Me(p), id)));
+files.MapPost("/{id:guid}/comments", async (Guid id, CommentRequest req, ClaimsPrincipal p, CommentService comments, RoomManager rooms) =>
+    await CommentsChanged(id, rooms, await comments.CreateAsync(await Me(p), id, req.PageId, req.NodeId, req.X ?? 0, req.Y ?? 0, req.Text, req.Mentions, default, req.PageX, req.PageY)));
+files.MapPost("/{id:guid}/comments/{thread:guid}/replies", async (Guid id, Guid thread, CommentRequest req, ClaimsPrincipal p, CommentService comments, RoomManager rooms) =>
+    await CommentsChanged(id, rooms, await comments.ReplyAsync(await Me(p), id, thread, req.Text, req.Mentions)));
+files.MapPut("/{id:guid}/comments/{thread:guid}", async (Guid id, Guid thread, CommentRequest req, ClaimsPrincipal p, CommentService comments, RoomManager rooms) =>
+{
+    var me = await Me(p);
+    var t = req.Resolved is { } r ? await comments.ResolveAsync(me, id, thread, r) : await comments.MoveAsync(me, id, thread, req.PageId, req.NodeId, req.X ?? double.NaN, req.Y ?? double.NaN, default, req.PageX, req.PageY);
+    return await CommentsChanged(id, rooms, t);
+});
+files.MapDelete("/{id:guid}/comments/{thread:guid}/messages/{message:guid}", async (Guid id, Guid thread, Guid message, ClaimsPrincipal p, CommentService comments, RoomManager rooms) =>
+    await CommentsChanged(id, rooms, await comments.DeleteMessageAsync(await Me(p), id, thread, message)));
+// ---- components shared across files: linked libraries (a read-only copy of another file's approved components)
+files.MapGet("/{id:guid}/libraries", async (Guid id, ClaimsPrincipal p, LibraryLinkService links) => Results.Ok(await links.ListAsync(await Me(p), id)));
+files.MapGet("/{id:guid}/libraries/sources", async (Guid id, ClaimsPrincipal p, LibraryLinkService links) => Results.Ok(await links.SourcesAsync(await Me(p), id)));
+files.MapPost("/{id:guid}/libraries/{source:guid}", async (Guid id, Guid source, ClaimsPrincipal p, LibraryLinkService links, CancellationToken ct) =>
+    Results.Ok(await links.LinkAsync(await Me(p), id, source, ct)));
+files.MapDelete("/{id:guid}/libraries/{source:guid}", async (Guid id, Guid source, ClaimsPrincipal p, LibraryLinkService links) =>
+{
+    await links.UnlinkAsync(await Me(p), id, source);
+    return Results.NoContent();
+});
 files.MapPost("/{id:guid}/duplicate", async (Guid id, ClaimsPrincipal p, FileService svc) => Results.Ok(await svc.DuplicateAsync(await Editor(p), id)));
 // The document: the draft for people who design, the approved version for viewers (and for ?version=approved).
 files.MapGet("/{id:guid}/document", async (Guid id, string? version, int? n, ClaimsPrincipal p, RoomManager rooms, ApprovalStore approvals, HistoryService history) =>
@@ -365,10 +503,18 @@ files.MapPost("/{id:guid}/reviews", async (Guid id, ReviewRequest req, ClaimsPri
     Results.Ok(ReviewView.Summary(await reviews.CreateAsync(await Me(p), id, req.Title, req.Note, req.Scopes, req.ReviewerIds), await Me(p))));
 
 var reviewsApi = api.MapGroup("/reviews").RequireAuthorization();
+// A review of a file someone can't see (a private project's) doesn't exist for them.
+reviewsApi.AddEndpointFilter(async (ctx, next) =>
+{
+    if (ctx.HttpContext.Request.RouteValues.TryGetValue("id", out var raw) && Guid.TryParse(raw?.ToString(), out var rid)
+        && await store.GetReviewAsync(rid) is { } review && !await FileVisibility.CanSeeAsync(store, await Me(ctx.HttpContext.User), review.FileId))
+        throw new ApiException(404, "There's no such review.");
+    return await next(ctx);
+});
 reviewsApi.MapGet("", async (Guid? fileId, ClaimsPrincipal p) =>
 {
     var me = await Me(p);
-    var names = (await store.ListFilesAsync()).ToDictionary(f => f.Id, f => f.Name);
+    var names = (await FileVisibility.VisibleAsync(store, me)).ToDictionary(f => f.Id, f => f.Name);
     return Results.Ok((await store.ListReviewsAsync(fileId)).Where(r => names.ContainsKey(r.FileId) && ReviewService.CanView(me, r))
         .Select(r => ReviewView.Summary(r, me, names[r.FileId])));
 });
@@ -433,6 +579,7 @@ files.MapPut("/{id:guid}/thumbnail", async (Guid id, string? version, HttpReques
 api.MapGet("/assets/{id:guid}", async (Guid id, HttpContext http) =>
 {
     var a = await store.GetAssetAsync(id) ?? throw new ApiException(404, "There's no such image.");
+    if (!await FileVisibility.CanSeeAsync(store, await Me(http.User), a.FileId)) throw new ApiException(404, "There's no such image.");
     http.Response.Headers.CacheControl = "private, max-age=31536000, immutable";
     http.Response.Headers.ContentSecurityPolicy = "default-src 'none'; sandbox";
     return Results.File(a.Data, a.ContentType);
@@ -520,7 +667,7 @@ app.Map("/ws/files/{id:guid}", async (Guid id, HttpContext http, RoomManager roo
         return;
     }
     var user = await Me(http.User);
-    if (await store.GetFileAsync(id) is null) { http.Response.StatusCode = 404; return; }
+    if (!await FileVisibility.CanSeeAsync(store, user, id)) { http.Response.StatusCode = 404; return; }
     // Viewers (and anyone asking for ?version=approved) get the approved version, read-only and without the live room.
     if (!Roles.CanEdit(user.Role) || http.Request.Query["version"] == "approved")
     {
@@ -547,7 +694,7 @@ app.Map("/ws/files/{id:guid}", async (Guid id, HttpContext http, RoomManager roo
     var siteNames = (await store.ListSitesAsync()).ToDictionary(x => x.Key, x => x.Name);
     var room = await rooms.OpenAsync(id);
     using var socket = await http.WebSockets.AcceptWebSocketAsync();
-    var conn = new SocketConnection(socket, user, new SiteGuard(user, siteNames));
+    var conn = new SocketConnection(socket, user, new Guards(new SiteGuard(user, siteNames), new LibraryGuard()));
     var writer = conn.RunAsync(http.RequestAborted);
     await room.JoinAsync(conn);
     try
@@ -613,6 +760,9 @@ static string CleanEmail(string? email)
     return e;
 }
 
+static string FontFileName(BrandFont f) =>
+    $"{System.Text.RegularExpressions.Regex.Replace(f.Family, "[^A-Za-z0-9]+", "-").Trim('-')}-{f.Weight}{(f.Style == "italic" ? "-italic" : "")}{BrandFont.Formats[f.Format].Ext}";
+
 static string SiteName(string? name, string key) { var n = (name ?? "").Trim(); return n.Length == 0 ? key : n.Length > 200 ? n[..200] : n; }
 
 async Task<User> Editor(ClaimsPrincipal p)
@@ -649,9 +799,22 @@ namespace Atelier.Server
             waitingForMe = r.Status == ReviewStatus.Open && r.RequestedById != me.Id && (r.ReviewerIds.Contains(me.Id) || ReviewService.CanDecide(me, r)),
         };
     }
-    public sealed record FileRequest(string? Name);
-    public sealed record FigmaImportRequest(string? Link, string? Token, string? Name);
-    public sealed record FigmaUpdateRequest(string? Token);
+    public sealed record FileRequest(string? Name, Guid? ProjectId = null);
+    public sealed record MoveRequest(Guid? ProjectId);
+    public sealed record CommentRequest(string? Text, string? PageId, string? NodeId, double? X, double? Y, List<Guid>? Mentions, bool? Resolved, double? PageX = null, double? PageY = null);
+    public sealed record ProjectRequest(string? Name, string? Description, bool? Private, List<Guid>? MemberIds);
+    public static class ProjectView
+    {
+        public static object Of(Project x, User me, int files, IReadOnlyDictionary<Guid, User> people) => new
+        {
+            x.Id, x.Name, x.Description, x.Private, x.CreatedUtc, x.UpdatedUtc, files,
+            createdBy = people.TryGetValue(x.CreatedBy, out var c) ? LibraryService.Display(c) : "",
+            members = x.MemberIds.Where(people.ContainsKey).Select(i => new { id = i, name = LibraryService.Display(people[i]), role = people[i].Role }),
+            canManage = x.CanManage(me),
+        };
+    }
+    public sealed record FigmaImportRequest(string? Link, string? Token, string? Name, System.Text.Json.Nodes.JsonObject? Variables = null, Guid? ProjectId = null);
+    public sealed record FigmaUpdateRequest(string? Token, System.Text.Json.Nodes.JsonObject? Variables = null);
     public sealed record TokenRequest(string? Name, int? ExpiresInDays);
     public sealed record UserView(Guid Id, string UserName, string FullName, string Role, string Color, bool Enabled, IReadOnlyList<string> Sites, string Email, bool EmailNotifications)
     {

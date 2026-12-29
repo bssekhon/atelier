@@ -201,7 +201,7 @@ function ShareDialog({ review, onClose, onShared }: { review: ReviewSummary; onC
   const [people, setPeople] = useState<Person[]>([]);
   const [pick, setPick] = useState<string[]>([]);
   const [error, setError] = useState('');
-  useEffect(() => { api.people().then(setPeople, (e) => setError(e.message)); }, []);
+  useEffect(() => { api.people(review.fileId).then(setPeople, (e) => setError(e.message)); }, [review.fileId]);
   const list = people.filter((p) => p.id !== review.requestedById && !review.reviewerIds.includes(p.id));
   return (
     <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>

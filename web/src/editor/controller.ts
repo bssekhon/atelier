@@ -1,5 +1,7 @@
+import { breakpointsOf } from '../doc/responsive';
+import { fontsRevision, loadBrandFonts, onFontsChanged } from '../doc/fonts';
 // The editor's state and every editing action. React panels read from it; the canvas draws from it.
-import { api, canApprove, canEdit, canWorkOn, DraftStatus, partLabel, Site, User } from '../api';
+import { api, canApprove, canEdit, canWorkOn, CommentPlace, CommentThread, DraftStatus, LinkedLibrary, partLabel, Site, User } from '../api';
 import { between } from '../doc/fractional';
 import { Box, Layout, hasLayout, walk } from '../doc/layout';
 import { CONTAINERS, DNode, NodeType, Op, ROOT, newId, partOf, SHARED } from '../doc/model';
@@ -8,8 +10,8 @@ import { publishApproved, saveApprovedThumbnail, thumbnail } from './publish';
 import { DocStore } from '../doc/store';
 import { Sync } from '../doc/sync';
 
-export type Tool = 'select' | 'frame' | 'rect' | 'ellipse' | 'text' | 'hand';
-export type Tab = 'design' | 'prototype' | 'code';
+export type Tool = 'select' | 'frame' | 'rect' | 'ellipse' | 'text' | 'hand' | 'comment';
+export type Tab = 'design' | 'prototype' | 'code' | 'comments';
 export interface Camera { x: number; y: number; zoom: number }
 export interface Rect { x: number; y: number; w: number; h: number }
 
@@ -60,15 +62,21 @@ export class EditorCtl {
     this.store.mayChange = (part) => canWorkOn(me, part);
     this.store.refusal = (part) => `You can't change ${part === SHARED ? 'the shared design system' : `the ${this.partName(part)} site`}. Ask an admin for access.`;
     void api.sites().then((s) => { this.sites = s; this.emit(); }, () => {});
+    this.offFonts = onFontsChanged(() => { this.emit(); this.redraw(); });
+    void loadBrandFonts();
     const n = new URLSearchParams(location.search).get('n');
     this.versionNumber = n && /^\d+$/.test(n) ? +n : null;
     if (this.versionNumber !== null) { this.approvedView = true; this.canEdit = false; }
     this.sync = new Sync(fileId, this.store, this.approvedView ? `version=approved${this.versionNumber !== null ? `&n=${this.versionNumber}` : ''}` : undefined);
     this.sync.onChange = () => { this.emit(); this.redraw(); };
+    this.sync.onSignal = (what) => { if (what === 'comments') void this.loadComments(); };
+    void this.loadComments();
+    // Read-only views aren't in the live room, so they look for new comments now and then.
+    this.commentPoll = window.setInterval(() => { if (document.visibilityState === 'visible') void this.loadComments(); }, this.approvedView ? 15000 : 60000);
     this.sync.onInit = () => {
       const first = !this.loaded;
       this.loaded = true;
-      if (first) { void this.loadLibrary(); void this.loadDraft(); }
+      if (first) { void this.loadLibrary(); void this.loadDraft(); void this.loadComments(); void this.loadLinked(); }
       if (!this.store.get(this.pageId)) this.pageId = this.store.pages()[0]?.id ?? '';
       if (first) {
         const want = new URLSearchParams(location.search).get('node');
@@ -88,7 +96,87 @@ export class EditorCtl {
     });
   }
 
+  // ------------------------------------------------------------------ breakpoints
+  get breakpoints() { return breakpointsOf(this.store.base('root')); }
+  setBreakpoint(id: string | null) {
+    this.store.setBreakpoint(this.breakpoints.find((b) => b.id === id) ?? null);
+    this.emit(); this.redraw();
+  }
+
+  // ------------------------------------------------------------------ linked libraries (other files' components)
+  linked: LinkedLibrary[] = [];
+  linking: string | null = null;
+  async loadLinked() {
+    if (this.approvedView) return;
+    try { this.linked = await api.libraries(this.fileId); this.emit(); } catch { /* the banner is nice to have */ }
+  }
+  /** Links a library, or updates it to its latest approved version. */
+  async linkLibrary(sourceId: string) {
+    this.linking = sourceId; this.emit();
+    try {
+      await this.saved();
+      const r = await api.linkLibrary(this.fileId, sourceId);
+      this.toast(`${r.name} version ${r.version}: ${r.components} component${r.components === 1 ? '' : 's'} (${r.created} new, ${r.updated} changed, ${r.removed} removed).`);
+      for (const w of r.warnings.slice(0, 3)) this.toast(w);
+      await this.loadLinked();
+      void this.loadDraft();
+    } catch (e) { this.toast((e as Error).message); }
+    finally { this.linking = null; this.emit(); }
+  }
+  async unlinkLibrary(sourceId: string) {
+    try { await this.saved(); await api.unlinkLibrary(this.fileId, sourceId); await this.loadLinked(); void this.loadDraft(); this.toast('The library was taken out of this file.'); }
+    catch (e) { this.toast((e as Error).message); }
+  }
+  librariesOpen = false;
+  openLibraries() { this.librariesOpen = true; this.emit(); }
+  get libraryUpdates() { return this.linked.filter((l) => l.latest != null && l.latest > l.version); }
+
+  // ------------------------------------------------------------------ canvas comments
+  comments: CommentThread[] = [];
+  showResolved = false;
+  /** The thread whose popover is open. */
+  openThread: string | null = null;
+  /** A new comment being written: where it will be pinned. */
+  draftComment: CommentPlace | null = null;
+  private commentPoll = 0;
+
+  async loadComments() {
+    try { this.comments = await api.comments(this.fileId); this.emit(); } catch { /* keep what we have */ }
+    const want = new URLSearchParams(location.search).get('comment');
+    if (want && !this.commentRevealed && this.loaded) { this.commentRevealed = true; this.revealComment(want); }
+  }
+  private commentRevealed = false;
+  /** Where a pin is on the page: its layer's top left plus its offset (the layer may have moved), else the page point. */
+  commentPoint(t: { nodeId: string | null; x: number; y: number; pageX?: number; pageY?: number }) {
+    const b = t.nodeId ? this.box(t.nodeId) : undefined;
+    if (b) return { x: b.x + t.x, y: b.y + t.y };
+    // Its layer isn't here (the approved version may not have it yet): where it was pinned on the page.
+    return t.nodeId && t.pageX !== undefined && t.pageY !== undefined ? { x: t.pageX, y: t.pageY } : { x: t.x, y: t.y };
+  }
+  /** Where a click on the page pins a comment: to the topmost frame under it (so the pin moves with the frame), else the page. */
+  commentPlaceAt(x: number, y: number): CommentPlace {
+    const top = [...this.layout().top].reverse().find((b) => b.node.visible !== false && x >= b.x && y >= b.y && x <= b.x + b.w && y <= b.y + b.h);
+    return top ? { pageId: this.pageId, nodeId: top.id, x: x - top.x, y: y - top.y, pageX: x, pageY: y } : { pageId: this.pageId, nodeId: null, x, y, pageX: x, pageY: y };
+  }
+  revealComment(id: string) {
+    const t = this.comments.find((c) => c.id === id);
+    if (!t) { this.toast("That comment isn't here any more."); return; }
+    if (t.resolved) this.showResolved = true;
+    if (this.store.get(t.pageId) && t.pageId !== this.pageId) this.setPage(t.pageId);
+    const p = this.commentPoint(t);
+    this.setCamera({ ...this.camera, x: p.x - this.viewport.w / 2 / this.camera.zoom, y: p.y - this.viewport.h / 2 / this.camera.zoom });
+    this.openThread = id;
+    this.draftComment = null;
+    this.emit();
+  }
+  async runComment<T>(f: () => Promise<T>): Promise<T | undefined> {
+    try { const r = await f(); await this.loadComments(); return r; } catch (e) { this.toast((e as Error).message); return undefined; }
+  }
+
+  private offFonts: () => void = () => {};
   dispose() {
+    window.clearInterval(this.commentPoll);
+    this.offFonts();
     window.clearTimeout(this.thumbTimer);
     window.clearTimeout(this.draftTimer);
     if (this.dirtySinceThumb) void this.saveThumbnail();
@@ -107,9 +195,9 @@ export class EditorCtl {
 
   // ------------------------------------------------------------------ layout and lookups
   layout() {
-    const key = `${this.store.revision}|${this.pageId}`;
+    const key = `${this.store.revision}|${this.pageId}|${fontsRevision}`;
     if (key !== this.layoutKey || !this.layoutCache) {
-      const L = new Layout(this.store, canvasMeasurer);
+      const L = new Layout(this.store, canvasMeasurer, this.store.breakpoint);
       const top = L.page(this.pageId);
       this.layoutCache = { L, top };
       this.layoutKey = key;
