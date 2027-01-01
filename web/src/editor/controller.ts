@@ -6,12 +6,13 @@ import { between } from '../doc/fractional';
 import { Box, Layout, hasLayout, walk } from '../doc/layout';
 import { CONTAINERS, DNode, NodeType, Op, ROOT, newId, partOf, SHARED } from '../doc/model';
 import { canvasMeasurer, ImageCache } from '../doc/render';
+import { CheckIssue, runChecks } from '../doc/checks';
 import { publishApproved, saveApprovedThumbnail, thumbnail } from './publish';
 import { DocStore } from '../doc/store';
 import { Sync } from '../doc/sync';
 
 export type Tool = 'select' | 'frame' | 'rect' | 'ellipse' | 'text' | 'hand' | 'comment';
-export type Tab = 'design' | 'prototype' | 'code' | 'comments';
+export type Tab = 'design' | 'prototype' | 'code' | 'checks' | 'comments';
 export interface Camera { x: number; y: number; zoom: number }
 export interface Rect { x: number; y: number; w: number; h: number }
 
@@ -205,6 +206,45 @@ export class EditorCtl {
     return this.layoutCache;
   }
   box(id: string | null | undefined) { return id ? this.layout().L.boxes.get(id) : undefined; }
+
+  // ------------------------------------------------------------------ design checks
+  private checksCache: { key: string; issues: CheckIssue[] } | null = null;
+  /** The design checks on the base design (computed again after changes, when asked). */
+  checks(): CheckIssue[] {
+    const key = `${this.store.revision}|${fontsRevision}`;
+    if (this.checksCache?.key !== key) {
+      const s = this.store;
+      const doc = { get: (id: string | undefined) => s.base(id), children: (id: string) => s.children(id).map((n) => s.base(n.id) ?? n), base: (id: string | undefined) => s.base(id) };
+      this.checksCache = { key, issues: runChecks(doc, canvasMeasurer) };
+    }
+    return this.checksCache.issues;
+  }
+  /** The last checks computed, without computing (for the tab's count). */
+  get checkCount() { return this.checksCache?.issues.length ?? null; }
+  /** Binds layers to the variables their checks suggest, in one undoable change. */
+  fixChecks(issues: CheckIssue[]) {
+    const vars = new Map<string, Record<string, string>>();
+    for (const i of issues) {
+      if (!i.fix || !i.nodeId) continue;
+      const n = this.store.base(i.nodeId);
+      if (!n || !this.mayChange(partOf((id) => this.store.get(id), n.id))) continue;
+      const v = vars.get(n.id) ?? { ...(n.vars ?? {}) };
+      v[i.fix.prop] = i.fix.varId;
+      vars.set(n.id, v);
+    }
+    if (!vars.size) return 0;
+    const ops: Op[] = [...vars].map(([id, v]) => ({ op: 'set', id, props: { vars: v } }));
+    for (let k = 0; k < ops.length; k += 1000) if (!this.change(ops.slice(k, k + 1000))) return 0;
+    return vars.size;
+  }
+  /** Goes to a check's layer: its page, selected, in view. */
+  showIssue(i: CheckIssue) {
+    if (i.pageId !== this.pageId && this.store.get(i.pageId)) { this.pageId = i.pageId; this.sync.presence({ page: i.pageId }); }
+    this.layoutKey = '';
+    this.select([i.id]);
+    const b = this.box(i.id);
+    if (b) this.zoomToRect(b, 2);
+  }
   /** The document node behind a box (for a layer inside an instance: the component's layer). */
   rawOf(id: string): DNode | undefined {
     if (!id.includes('/')) return this.store.get(id);

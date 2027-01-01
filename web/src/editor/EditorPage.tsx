@@ -7,6 +7,8 @@ import { EditorCtl, Tool } from './controller';
 import { LeftPanel } from './LeftPanel';
 import { DesignPanel } from './DesignPanel';
 import { PrototypePanel } from './PrototypePanel';
+import { ChecksPanel } from './Checks';
+import { AssistantPanel } from './Assistant';
 import { CommentsPanel, openCount } from './Comments';
 import { LibrariesDialog, LibraryBanner } from './Libraries';
 import { CodePanel } from './CodePanel';
@@ -26,12 +28,20 @@ export function EditorPage({ fileId, me }: { fileId: string; me: User }) {
   const [file, setFile] = useState<DesignFile | null>(null);
   const [error, setError] = useState('');
   const [vars, setVars] = useState(false);
+  const [assistant, setAssistant] = useState(false);
   const [review, setReview] = useState(false);
   const [figmaUpdate, setFigmaUpdate] = useState(false);
   useEffect(() => ctl.subscribe(rerender), [ctl]);
   useEffect(() => () => ctl.dispose(), [ctl]);
   // Handy from the browser console (and for automated checks): window.atelier.store.nodes, .selection, …
   useEffect(() => { (window as unknown as { atelier: EditorCtl }).atelier = ctl; }, [ctl]);
+  // The Checks tab's count: worked out a moment after edits stop (the panel itself works it out when it's open).
+  const revision = ctl.store.revision;
+  useEffect(() => {
+    if (!ctl.loaded) return;
+    const t = window.setTimeout(() => { const before = ctl.checkCount; ctl.checks(); if (ctl.checkCount !== before) ctl.emit(); }, 1500);
+    return () => window.clearTimeout(t);
+  }, [ctl, revision, ctl.loaded]);
   useEffect(() => { api.file(fileId).then((f) => { setFile(f); document.title = `${f.name} · Atelier`; }, (e) => setError(e.message)); }, [fileId]);
   const [project, setProject] = useState<Project | null>(null);
   useEffect(() => {
@@ -111,6 +121,7 @@ export function EditorPage({ fileId, me }: { fileId: string; me: User }) {
           </a>
           <button className="primary" disabled={!ctl.changedParts().length} onClick={() => setReview(true)} title={ctl.changedParts().length ? 'Share your draft changes with approvers' : 'No draft changes of yours to review'}>Ask for review</button>
         </>}
+        {!ctl.approvedView && ctl.canEdit && <button className={assistant ? 'on' : ''} aria-pressed={assistant} onClick={() => setAssistant((a) => !a)} title="Describe a change and the assistant proposes it">✦ Assistant</button>}
         <button onClick={() => setVars(true)}>Variables</button>
         <select className="zoom" aria-label="Zoom" value="" onChange={(e) => { const v = e.target.value; if (v === 'fit') ctl.fit(); else if (v === 'sel') ctl.zoomToSelection(); else if (v) ctl.zoomAt(ctl.viewport.w / 2, ctl.viewport.h / 2, +v); e.target.value = ''; }}>
           <option value="">{Math.round(ctl.camera.zoom * 100)}%</option>
@@ -126,14 +137,17 @@ export function EditorPage({ fileId, me }: { fileId: string; me: User }) {
           {!ctl.loaded && <div className="canvas-loading">{status === 'offline' ? "Can't reach the server. Retrying…" : 'Opening…'}</div>}
           <LibraryBanner ctl={ctl} />
           <Canvas ctl={ctl} />
+          {assistant && <AssistantPanel ctl={ctl} onClose={() => setAssistant(false)} />}
         </main>
         <aside className="right-panel" aria-label="Properties">
           <div className="tabs" role="tablist">
-            {(['design', 'prototype', 'code', 'comments'] as const).map((t) => <button key={t} role="tab" aria-selected={ctl.tab === t} className={ctl.tab === t ? 'on' : ''} onClick={() => ctl.setTab(t)}
-                {...(t === 'comments' ? { title: 'Comments', 'aria-label': `Comments${openCount(ctl) ? ` (${openCount(ctl)} open)` : ''}` } : {})}>
-                {t === 'comments' ? <>💬{openCount(ctl) ? <span className="count">{openCount(ctl)}</span> : null}</> : t[0].toUpperCase() + t.slice(1)}</button>)}
+            {(['design', 'prototype', 'code', 'checks', 'comments'] as const).map((t) => <button key={t} role="tab" aria-selected={ctl.tab === t} className={ctl.tab === t ? 'on' : ''} onClick={() => ctl.setTab(t)}
+                {...(t === 'comments' ? { title: 'Comments', 'aria-label': `Comments${openCount(ctl) ? ` (${openCount(ctl)} open)` : ''}` } : {})}
+                {...(t === 'checks' ? { title: 'Design checks', 'aria-label': `Checks${ctl.checkCount ? ` (${ctl.checkCount} to look at)` : ''}` } : {})}>
+                {t === 'comments' ? <>💬{openCount(ctl) ? <span className="count">{openCount(ctl)}</span> : null}</>
+                  : t === 'checks' ? <>Checks{ctl.checkCount ? <span className="count">{ctl.checkCount}</span> : null}</> : t[0].toUpperCase() + t.slice(1)}</button>)}
           </div>
-          {ctl.tab === 'design' ? <DesignPanel ctl={ctl} /> : ctl.tab === 'prototype' ? <PrototypePanel ctl={ctl} /> : ctl.tab === 'code' ? <CodePanel ctl={ctl} /> : <CommentsPanel ctl={ctl} />}
+          {ctl.tab === 'design' ? <DesignPanel ctl={ctl} /> : ctl.tab === 'prototype' ? <PrototypePanel ctl={ctl} /> : ctl.tab === 'code' ? <CodePanel ctl={ctl} /> : ctl.tab === 'checks' ? <ChecksPanel ctl={ctl} /> : <CommentsPanel ctl={ctl} />}
         </aside>
       </div>
       <div className="toasts" aria-live="polite">{ctl.toasts.map((t) => <div key={t.id} className="toast">{t.text}</div>)}</div>

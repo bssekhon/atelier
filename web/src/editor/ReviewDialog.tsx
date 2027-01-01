@@ -42,6 +42,7 @@ export function ReviewDialog({ ctl, onClose }: { ctl: EditorCtl; onClose: () => 
     <Dialog title="Ask for a review" onClose={onClose} wide>
       {changes.length === 0 ? <p>The draft is the same as the approved version (v{ctl.draft?.approved.number ?? 0}). There's nothing to review yet.</p> : (
         <form className="form" onSubmit={send}>
+          <ChecksNote ctl={ctl} onOpen={onClose} />
           <p className="muted small">Your edits stay in the draft. Approvers see exactly what's in the draft now; when one approves, those parts become the approved version (what viewers, the present view and Keystone see). You can keep working meanwhile: later edits aren't part of this review unless you update it.</p>
           <fieldset>
             <legend>What to review</legend>
@@ -96,5 +97,19 @@ function Patterns({ ctl }: { ctl: EditorCtl }) {
       {list.slice(0, 6).map((s) => <PatternHint key={s.kind + s.ids.join()} ctl={ctl} s={s} />)}
       {list.length > 6 && <p className="muted small">and {list.length - 6} more: select a component to see its suggestions.</p>}
     </fieldset>
+  );
+}
+
+/** The design checks, before sending: not a blocker, a nudge. */
+function ChecksNote({ ctl, onOpen }: { ctl: EditorCtl; onOpen: () => void }) {
+  const issues = ctl.checks();
+  if (!issues.length) return <p className="small checks-note ok">✓ Design checks: nothing to look at.</p>;
+  const serious = issues.filter((i) => i.serious).length;
+  return (
+    <p className={'small checks-note' + (serious ? ' serious' : '')}>
+      Design checks: {issues.length} to look at{serious ? `, ${serious} about readability` : ''}.{' '}
+      <button type="button" className="link" onClick={() => { ctl.setTab('checks'); onOpen(); }}>Open Checks</button>
+      {' '}<span className="muted">You can send it anyway.</span>
+    </p>
   );
 }

@@ -271,13 +271,48 @@ Viewers' connections get the approved version only: the draft never reaches them
 ## Tests
 
 ```powershell
-dotnet test tests\Atelier.Tests                       # document engine, rooms, passwords, tokens, libraries, MCP, site access, reviews, history, notifications, website import
-cd web; npm test                                      # fractional keys, operations, layout, library export, site tokens
+dotnet test tests\Atelier.Tests                       # document engine, rooms, passwords, tokens, libraries, MCP, site access, reviews, history, notifications, website import, assistant
+cd web; npm test                                      # fractional keys, operations, layout, library export, site tokens, design checks
 ```
 
 Offline (no NuGet): `dotnet build tests\Atelier.Tests -p:AtelierOffline=true --configfile nuget.offline.config` then
 `dotnet tests\Atelier.Tests\bin\Debug\net10.0\Atelier.Tests.dll` (set `ATELIER_TEST_FILTER=WebsiteTests` to run some). The website test that drives
 a real browser runs only where Chrome, Edge or Chromium is installed.
+
+## Design assistant
+
+**✦ Assistant** (top bar, for people who can edit) opens a chat over the canvas. Describe a change ("add a testimonials section
+below the hero using our cards", "tighten the spacing in this", "make this work on mobile") and the assistant proposes it:
+
+* It sees the page you're on (layers, sizes, colours, auto layout, text), what you've selected, the file's components and
+  variables, and a picture of what you're looking at. It's told to use your components (as instances) and variables, match
+  the file's spacing and type, and ask when a request is unclear.
+* Its answer says what it did and how many layers it adds, changes or deletes. Nothing changes until you click **Apply**; it
+  goes through the normal editing path (your sites and permissions, the breakpoint you're looking at), the new and changed
+  layers are selected, and **Undo** (or Ctrl+Z) takes it back. Changes to a layer inside an instance become overrides.
+* Proposals are checked against the file before you see them; if one wouldn't apply, the assistant is told why and tries
+  once more.
+
+It needs an Anthropic API key on the server: set `Atelier:Ai:ApiKey` as an environment variable (`Atelier__Ai__ApiKey`) or
+user secret, never in `appsettings.json`. Also `Atelier:Ai:Model` (default `claude-opus-5-5`) and `Atelier:Ai:BaseUrl`.
+Requests are limited to 20 a minute per person. What the assistant sees of the file is sent to Anthropic.
+
+## Design checks
+
+The editor's **Checks** tab (its count shows on the tab) looks over the desktop design of every page for what a reviewer would
+otherwise catch by eye:
+
+* **Low contrast**: text against what's behind it, by the WCAG rule (4.5:1; 3:1 for text 24px and up, or 18.7px bold). Text
+  over pictures and gradients isn't judged. Text inside instances is checked with its overrides.
+* **Text too small**: under 12px.
+* **Colours not from variables**: fills, text colours and borders that aren't bound to the file's colour variables.
+* **Sizes not from variables**: text sizes, gaps and corner radii not bound to number variables named like `Text size/…`,
+  `Space/…` and `Radius/…` (off-scale values show the nearest one).
+* **Images without a picture.**
+
+Click a line to go to the layer. Where a variable already has exactly that value, **Use …** binds the layer to it (**Fix N**
+does a whole group; Ctrl+Z undoes it). **Ask for review** shows how many checks are open; they never stop you sending.
+Linked library pages are checked in their own file.
 
 ## Importing a website
 

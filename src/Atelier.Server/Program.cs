@@ -52,6 +52,9 @@ builder.Services.AddHttpClient("website", c => { c.Timeout = TimeSpan.FromSecond
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
 builder.Services.AddSingleton<IWebsiteBrowserFactory, ChromeBrowserFactory>();
 builder.Services.AddSingleton<WebsiteImportService>();
+// The design assistant (Atelier:Ai): the Anthropic Messages API over plain HTTP.
+builder.Services.AddHttpClient("anthropic", c => c.Timeout = TimeSpan.FromMinutes(4));
+builder.Services.AddSingleton<DesignAssistant>();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddHttpClient(nameof(BackgroundOutbox), c => c.Timeout = TimeSpan.FromSeconds(20));
 builder.Services.AddSingleton<BackgroundOutbox>();
@@ -90,6 +93,8 @@ builder.Services.AddRateLimiter(o =>
     o.RejectionStatusCode = 429;
     o.AddPolicy("mcp", http => RateLimitPartition.GetFixedWindowLimiter(http.Request.Headers.Authorization.ToString() is { Length: > 20 } t ? AccessTokenService.HashOf(t) : http.Connection.RemoteIpAddress?.ToString() ?? "?",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 600, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+    o.AddPolicy("ai", http => RateLimitPartition.GetFixedWindowLimiter(http.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? http.Connection.RemoteIpAddress?.ToString() ?? "?",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
     o.AddPolicy("login", http => RateLimitPartition.GetFixedWindowLimiter(http.Connection.RemoteIpAddress?.ToString() ?? "?",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
 });
@@ -414,6 +419,10 @@ files.MapPost("/figma", async (FigmaImportRequest req, ClaimsPrincipal p, FigmaI
     var me = await Editor(p);
     return Results.Ok(await figma.ImportAsync(me, req.Link, req.Token, req.Name, ct, req.Variables, await projectSvc.TargetAsync(me, req.ProjectId)));
 });
+// The design assistant: proposes edits to the draft (the editor applies them).
+files.MapPost("/{id:guid}/assistant", async (Guid id, AssistantRequest req, ClaimsPrincipal p, DesignAssistant assistant, CancellationToken ct) =>
+    Results.Ok(await assistant.AskAsync(await Editor(p), id, req, ct))).RequireRateLimiting("ai");
+api.MapGet("/assistant/status", (DesignAssistant assistant) => Results.Ok(new { enabled = assistant.Enabled })).RequireAuthorization();
 // A new file from a live website (its pages at desktop, tablet and mobile widths).
 files.MapPost("/website", async (WebsiteImportRequest req, ClaimsPrincipal p, WebsiteImportService website, ProjectService projectSvc, CancellationToken ct) =>
 {

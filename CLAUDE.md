@@ -99,3 +99,17 @@
   checked hop by hop). Route `POST /api/files/website`, `GET /api/website/status`. UI: `editor/Website.tsx`. Tests: `WebsiteTests.cs`
   (one drives a real browser against an in-process site when one is installed). Known gap: DNS could change between the guard's
   lookup and the browser's (rebinding); `AllowPrivateAddresses` stays off on shared servers.
+- Design checks: `doc/checks.ts` (`runChecks(doc, measurer)` on the base design: unbound colours/sizes with a `fix` when a
+  variable has that exact value (number variables matched to props by name, `HINTS`), contrast from `Layout` boxes with
+  `backdrop` (earlier overlapping siblings, then ancestors; pictures, gradients and see-through fills aren't judged), small
+  text, empty images; instances are checked through their drawn boxes only). Controller: `checks()` (cached by revision and
+  `fontsRevision`; reads `store.base` so a breakpoint view doesn't change them), `checkCount`, `fixChecks` (binds `vars`, one
+  undoable change), `showIssue`. UI: `editor/Checks.tsx` (tab `checks`), `ChecksNote` in `ReviewDialog.tsx`. Tests: `doc/checks.test.ts`.
+- Design assistant: `Assistant.cs` in Core (`DesignContext.Build`: outline of the page, components, variables and the selection
+  within a budget; `DesignEdits.Translate`: the model's edits (create/instance/update/move/delete with made-up `ref`s and
+  `after` siblings) → real ids (`ai<hex>`), fractional keys, overrides for `instance/path` ids, each applied to a copy with the
+  person's guard so a bad proposal fails with "Edit N: …"). Server `Assistant.cs` (`DesignAssistant`: Messages API over plain
+  HTTP, client "anthropic", forced tool `edit_design`, one retry with the error, never applies anything; `Atelier:Ai:*`).
+  Route `POST /api/files/{id}/assistant` (rate limit "ai"), `GET /api/assistant/status`. UI: `editor/Assistant.tsx` (panel over
+  the canvas; Apply = `ctl.change(ops)`, so permissions, breakpoints and undo work as for any edit). Tests: `AssistantTests.cs`.
+
