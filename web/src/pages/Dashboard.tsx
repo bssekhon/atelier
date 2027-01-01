@@ -5,6 +5,7 @@ import { PasswordDialog } from './Users';
 import { TokensDialog } from './Tokens';
 import { Bell } from '../components/Bell';
 import { FigmaImportDialog } from '../editor/Figma';
+import { WebsiteImportDialog } from '../editor/Website';
 import { MoveDialog, ProjectDialog } from './Projects';
 
 /** project: undefined for all files, "none" for files in no project, else a project's id. */
@@ -16,6 +17,7 @@ export function Dashboard({ me, onSignedOut, project }: { me: User; onSignedOut:
   const [password, setPassword] = useState(false);
   const [tokens, setTokens] = useState(false);
   const [figma, setFigma] = useState(false);
+  const [website, setWebsite] = useState(false);
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [projectDialog, setProjectDialog] = useState<'new' | 'edit' | null>(null);
   const [moving, setMoving] = useState<DesignFile | null>(null);
@@ -92,7 +94,7 @@ export function Dashboard({ me, onSignedOut, project }: { me: User; onSignedOut:
           </div>
           <div className="row">
             {current?.canManage && <button onClick={() => setProjectDialog('edit')}>Project settings</button>}
-            {editable && !missing && <><button onClick={() => setFigma(true)}>Import from Figma</button><button className="primary" onClick={create}>+ New design file</button></>}
+            {editable && !missing && <><button onClick={() => setWebsite(true)}>Import a website</button><button onClick={() => setFigma(true)}>Import from Figma</button><button className="primary" onClick={create}>+ New design file</button></>}
           </div>
         </div>
         {!editable && <p className="muted">You see the approved version of each design. Reviews shared with you are under Reviews.</p>}
@@ -134,6 +136,7 @@ export function Dashboard({ me, onSignedOut, project }: { me: User; onSignedOut:
       </div>
       {password && <PasswordDialog onClose={() => setPassword(false)} />}
       {tokens && <TokensDialog onClose={() => setTokens(false)} />}
+      {website && <WebsiteImportDialog me={me} projectId={targetId} projectName={current?.name} onClose={() => { setWebsite(false); load(); }} />}
       {figma && <FigmaImportDialog projectId={targetId} projectName={current?.name} onClose={() => { setFigma(false); load(); }} />}
       {projectDialog && <ProjectDialog me={me} project={projectDialog === 'edit' ? current : undefined} onClose={() => setProjectDialog(null)}
         onSaved={(p) => { setProjectDialog(null); loadProjects(); if (projectDialog === 'new') navigate(`/projects/${p.id}`); }}

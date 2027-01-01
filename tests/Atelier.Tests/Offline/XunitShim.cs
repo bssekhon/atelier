@@ -78,7 +78,10 @@ namespace Atelier.Tests.Offline
         {
             var tests = typeof(Runner).Assembly.GetTypes()
                 .SelectMany(t => t.GetMethods().Where(m => m.GetCustomAttribute<Xunit.FactAttribute>() != null).Select(m => (t, m)))
-                .OrderBy(x => x.t.Name).ThenBy(x => x.m.Name).ToList();
+                .OrderBy(x => x.t.Name).ThenBy(x => x.m.Name)
+                // ATELIER_TEST_FILTER=WebsiteTests runs only the tests whose class or method name contains it.
+                .Where(x => Environment.GetEnvironmentVariable("ATELIER_TEST_FILTER") is not { Length: > 0 } f || $"{x.t.Name}.{x.m.Name}".Contains(f, StringComparison.OrdinalIgnoreCase))
+                .ToList();
             var failed = 0;
             var cases = tests.SelectMany(x => x.m.GetCustomAttributes<Xunit.InlineDataAttribute>().Any()
                 ? x.m.GetCustomAttributes<Xunit.InlineDataAttribute>().Select(d => (x.t, x.m, args: d.Data))

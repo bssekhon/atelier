@@ -335,7 +335,7 @@ fieldset.hook input:not([type=checkbox]), fieldset.hook select { min-width: 160p
 .section .row > input:not([type]) { flex: 1; }
 
 /* Figma import */
-.figma-warnings { margin: 8px 0; padding-left: 24px; display: grid; gap: 4px; }
+.figma-warnings, .import-warnings { margin: 8px 0; padding-left: 24px; display: grid; gap: 4px; }
 .figma-vars { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 12px 10px; margin: 4px 0 0; display: grid; gap: 6px; }
 .figma-vars legend { padding: 0 4px; font-weight: 600; font-size: 13px; }
 .figma-vars p { margin: 0; }

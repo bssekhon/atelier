@@ -46,6 +46,12 @@ builder.Services.AddSingleton<NotificationService>();
 builder.Services.AddHttpClient("figma", c => c.Timeout = TimeSpan.FromSeconds(120));
 builder.Services.AddSingleton<IFigmaApiFactory, FigmaApiFactory>();
 builder.Services.AddSingleton<FigmaImportService>();
+// Website imports: a headless browser per import; pictures and fonts fetched without following redirects on their own
+// (each hop is checked by AddressGuard).
+builder.Services.AddHttpClient("website", c => { c.Timeout = TimeSpan.FromSeconds(30); c.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (compatible; Atelier website import)"); })
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+builder.Services.AddSingleton<IWebsiteBrowserFactory, ChromeBrowserFactory>();
+builder.Services.AddSingleton<WebsiteImportService>();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddHttpClient(nameof(BackgroundOutbox), c => c.Timeout = TimeSpan.FromSeconds(20));
 builder.Services.AddSingleton<BackgroundOutbox>();
@@ -408,6 +414,17 @@ files.MapPost("/figma", async (FigmaImportRequest req, ClaimsPrincipal p, FigmaI
     var me = await Editor(p);
     return Results.Ok(await figma.ImportAsync(me, req.Link, req.Token, req.Name, ct, req.Variables, await projectSvc.TargetAsync(me, req.ProjectId)));
 });
+// A new file from a live website (its pages at desktop, tablet and mobile widths).
+files.MapPost("/website", async (WebsiteImportRequest req, ClaimsPrincipal p, WebsiteImportService website, ProjectService projectSvc, CancellationToken ct) =>
+{
+    var me = await Editor(p);
+    return Results.Ok(await website.ImportAsync(me, req.Url, req.Pages ?? 5, req.Name, req.Fonts == true, await projectSvc.TargetAsync(me, req.ProjectId), ct));
+});
+api.MapGet("/website/status", (IConfiguration config) =>
+{
+    var o = WebsiteOptions.From(config);
+    return Results.Ok(new { enabled = o.Enabled, browser = ChromeBrowserFactory.FindBrowser(o.BrowserPath) != null, maxPages = o.MaxPages });
+}).RequireAuthorization();
 files.MapPost("/{id:guid}/figma/update", async (Guid id, FigmaUpdateRequest req, ClaimsPrincipal p, FigmaImportService figma, CancellationToken ct) =>
     Results.Ok(await figma.UpdateAsync(await Editor(p), id, req.Token, ct, req.Variables)));
 // The plugin for Figma that exports variables on any plan (figma-plugin/ in the repo), as a zip to import in Figma's desktop app.
@@ -813,6 +830,7 @@ namespace Atelier.Server
             canManage = x.CanManage(me),
         };
     }
+    public sealed record WebsiteImportRequest(string? Url, int? Pages, string? Name, bool? Fonts, Guid? ProjectId = null);
     public sealed record FigmaImportRequest(string? Link, string? Token, string? Name, System.Text.Json.Nodes.JsonObject? Variables = null, Guid? ProjectId = null);
     public sealed record FigmaUpdateRequest(string? Token, System.Text.Json.Nodes.JsonObject? Variables = null);
     public sealed record TokenRequest(string? Name, int? ExpiresInDays);

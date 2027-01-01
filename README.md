@@ -263,19 +263,53 @@ token values go to the matching Keystone site. See Keystone's README, "Design im
 
 Cookie sign-in (HttpOnly, SameSite=Strict); state-changing calls need the `X-Atelier-Request` header; the WebSocket only
 accepts this site's pages (Origin check); PBKDF2 passwords; sign-in rate limit; strict Content-Security-Policy; uploaded
-images are checked by their bytes (PNG, JPEG, GIF, WebP; no SVG) and served with a sandbox policy. Viewers' edits, edits
+images are checked by their bytes (PNG, JPEG, GIF, WebP; no SVG) and served with a sandbox policy. Website imports reach
+public addresses only (see Importing a website). Viewers' edits, edits
 outside someone's sites, self-approval and publishing by designers are refused by the server, not just hidden in the UI.
 Viewers' connections get the approved version only: the draft never reaches them (except in reviews shared with them).
 
 ## Tests
 
 ```powershell
-dotnet test tests\Atelier.Tests                       # document engine, rooms, passwords, tokens, libraries, MCP, site access, reviews, history, notifications
+dotnet test tests\Atelier.Tests                       # document engine, rooms, passwords, tokens, libraries, MCP, site access, reviews, history, notifications, website import
 cd web; npm test                                      # fractional keys, operations, layout, library export, site tokens
 ```
 
 Offline (no NuGet): `dotnet build tests\Atelier.Tests -p:AtelierOffline=true --configfile nuget.offline.config` then
-`dotnet tests\Atelier.Tests\bin\Debug\net10.0\Atelier.Tests.dll`.
+`dotnet tests\Atelier.Tests\bin\Debug\net10.0\Atelier.Tests.dll` (set `ATELIER_TEST_FILTER=WebsiteTests` to run some). The website test that drives
+a real browser runs only where Chrome, Edge or Chromium is installed.
+
+## Importing a website
+
+**Import a website** (on the file list) starts a project from a live site. Enter its address and how many pages to bring
+(1 to 10: that page, then the pages its menu links to, then its other links on the same site). Atelier's server opens each
+page in a headless Chrome or Edge at 1440, 768 and 375 pixels wide and makes a new file (a draft; nothing is approved):
+
+* **A page per web page**, each with one responsive **Desktop** frame; the tablet and mobile layouts are its breakpoint
+  overrides (look at them with the Desktop / Tablet / Mobile switch). Things only on small screens, such as a menu button, are
+  hidden on desktop and shown at their width.
+* **Editable layers**: boxes with their colours, borders, corner radii, shadows and gradients; texts with their font, size,
+  weight and colour; pictures (downloaded into the file). What Atelier can't draw (SVG icons, video, maps, icon fonts, check
+  boxes) is photographed and comes across as a fixed picture.
+* **Auto layout** where a box's children are evenly spaced in a row or a column (at each width, so a row of cards that
+  becomes a column on mobile is a row with a column override); elsewhere layers are placed where they were.
+* **Components** on a **Components** page: headers, footers and navigation the pages share, and repeated siblings such as
+  cards (instances keep their own texts and pictures as overrides).
+* **Variables** in a **Site tokens** collection: the colours (named Background, Text, Brand, Accent, Border… where it can
+  tell), text sizes (Body, L, XL…), gaps and corner radii the site uses; layers are bound to them.
+* **Links** between imported pages become prototype clicks, so **Present** walks through the site.
+* **Fonts**: an admin can tick **Add the fonts the site serves as brand fonts**; do that only if the fonts' licence allows it.
+  Fonts from font services (and fonts the site doesn't serve) are listed so you can add them yourself.
+
+Limits: a page stops 20,000 pixels down or at 3,000 elements; cookie banners are left out; pages behind a sign-in come out
+as the sign-in page (the browser has a fresh, empty profile); text can wrap slightly differently where the site's font isn't
+installed. It's a starting point to tidy, not a pixel-perfect copy.
+
+Settings (`Atelier:Website`): `BrowserPath` (Chrome, Edge or Chromium; found in the usual places when empty), `MaxPages`
+(10), `PageTimeoutSeconds` (30), `Enabled` (true), `AllowPrivateAddresses` (false). Every request the browser makes, and every
+picture and font download, is checked first: only http(s) to public addresses, so an import can't read the server's own
+network (10.x, 192.168.x, localhost, cloud metadata). Turn `AllowPrivateAddresses` on only to import a site on your own
+network, on a server you trust. WebSockets are blocked, downloads are denied, and at most two imports run at a time.
 
 ## Importing from Figma
 

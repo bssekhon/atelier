@@ -115,6 +115,9 @@ export const api = {
   renameFile: (id: string, name: string) => call<DesignFile>('PUT', `/api/files/${id}`, { name }),
   deleteFile: (id: string) => call<void>('DELETE', `/api/files/${id}`),
   duplicateFile: (id: string) => call<DesignFile>('POST', `/api/files/${id}/duplicate`),
+  importWebsite: (url: string, pages: number, name?: string, fonts?: boolean, projectId?: string | null) =>
+    call<WebsiteImportResult>('POST', '/api/files/website', { url, pages, name, fonts: !!fonts, projectId: projectId ?? null }),
+  websiteStatus: () => call<{ enabled: boolean; browser: boolean; maxPages: number }>('GET', '/api/website/status'),
   importFigma: (link: string, token: string, name?: string, variables?: unknown, projectId?: string | null) => call<FigmaImportResult>('POST', '/api/files/figma', { link, token, name, variables, projectId: projectId ?? null }),
   updateFromFigma: (id: string, token: string, variables?: unknown) => call<FigmaUpdateResult>('POST', `/api/files/${id}/figma/update`, { token, variables }),
   document: (id: string, version?: 'approved', n?: number) => call<DocJson>('GET', `/api/files/${id}/document` + (n !== undefined ? `?n=${n}` : version ? `?version=${version}` : '')),
@@ -138,5 +141,6 @@ export const canApprove = (u: User | null) => u?.role === 'Admin' || u?.role ===
 export const canWorkOn = (u: User | null, part: string) => !!u && (u.role === 'Admin' || u.sites.includes('*') || u.sites.includes(part));
 export const partLabel = (part: string, sites: { key: string; name: string }[]) => part === 'shared' ? 'Shared design system' : sites.find((s) => s.key === part)?.name ?? part;
 
+export interface WebsiteImportResult { file: DesignFile; pages: number; layers: number; images: number; components: number; variables: number; fonts: number; pageUrls: string[]; warnings: string[] }
 export interface FigmaImportResult { file: DesignFile; layers: number; images: number; variables: number; warnings: string[] }
 export interface FigmaUpdateResult { created: number; updated: number; moved: number; deleted: number; ownRemoved: number; images: number; figmaVersion: string; warnings: string[] }

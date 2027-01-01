@@ -88,3 +88,14 @@
   `shadow`. A variable bound to fill makes it solid (`layout.ts`). `render.ts` draws shadows from an off-page copy, inner
   shadows from a ring, background blur by blurring the canvas under the shape. Figma import maps them (`Gradient`, `HexA`).
   Keystone's CSS checks already accept the output (its test `Gradients_shadows_blurs_and_blend_modes_pass_the_css_checks`).
+- Website import: `Website.cs` in Core (`WebsiteConverter`: captures at "" (1440), "tablet" (768) and "mobile" (375) matched by DOM
+  path `p`; wrappers that draw nothing and hold one child in the same place are dropped; `StackOf` turns children into auto layout
+  only when they're evenly spaced at that width (else absolute, with `layout: none` as a breakpoint override); components from
+  shared header/footer/nav (`TopLandmarks`) and repeated siblings (`Sig`), instances get overrides and every breakpoint's own w/h
+  so the component's `bp` isn't used; tokens bind `vars` except where an instance overrides that prop). Server: `website-capture.js`
+  (embedded; runs in the page, read-only), `WebsiteBrowser.cs` (headless Chrome/Edge over the DevTools protocol with no packages;
+  `AddressGuard` checks every request through Fetch.requestPaused, WebSockets blocked, fresh profile deleted after),
+  `Website.cs` (`WebsiteImportService`: pages, shots via `ShotsToTake`/`ShotKey`, pictures and fonts downloaded with redirects
+  checked hop by hop). Route `POST /api/files/website`, `GET /api/website/status`. UI: `editor/Website.tsx`. Tests: `WebsiteTests.cs`
+  (one drives a real browser against an in-process site when one is installed). Known gap: DNS could change between the guard's
+  lookup and the browser's (rebinding); `AllowPrivateAddresses` stays off on shared servers.
