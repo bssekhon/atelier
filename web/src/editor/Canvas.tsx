@@ -1,4 +1,5 @@
-import { ease, poseAt, type LayerMotion, type PoseNow } from '../doc/motion';
+import { ease, poseAt, staggerDelay, type LayerMotion, type PoseNow } from '../doc/motion';
+import { PREVIEW_MS } from './controller';
 import { useEffect, useRef, useState } from 'react';
 import type { Box } from '../doc/layout';
 import { hasLayout } from '../doc/layout';
@@ -621,14 +622,17 @@ export function isTyping(e: KeyboardEvent | ClipboardEvent) {
 function previewPose(b: Box, ids: Set<string>, t: number): PoseNow | null {
   const m = b.node.motion as LayerMotion | undefined;
   if (!m || !ids.has(b.id)) return null;
-  const appearEnd = m.appear ? (m.appear.delay ?? 0) + (m.appear.duration ?? 500) * (m.appear.ease === 'spring' ? 1.6 : 1) + 300 : 0;
-  const ramp = (start: number, len: number, hold: number) => {
+  const extra = b.parent ? staggerDelay(b.parent.node.motion as LayerMotion | undefined, b.parent.children, b) : 0;
+  const appearEnd = m.appear ? (m.appear.delay ?? 0) + extra + (m.appear.duration ?? 500) * (m.appear.ease === 'spring' ? 1.6 : 1) + 300 : 0;
+  const ramp = (start: number, len: number, hold: number, kind: 'out' | 'spring' = 'out') => {
     const x = t - start;
     if (x <= 0 || x >= len * 2 + hold) return 0;
-    return x < len ? ease('out', x / len) : x < len + hold ? 1 : 1 - ease('out', (x - len - hold) / len);
+    return x < len ? ease(kind, x / len) : x < len + hold ? 1 : 1 - ease('out', (x - len - hold) / len);
   };
   const ht = m.hover?.duration ?? 200, pt = m.press?.duration ?? 120;
-  const hover = m.hover ? ramp(appearEnd, ht, 600) : 0;
-  const press = m.press ? ramp(appearEnd + (m.hover ? ht * 2 + 700 : 0), pt, 250) : 0;
-  return poseAt(m, t, hover, press);
+  const hover = m.hover ? ramp(appearEnd, ht, 600, m.hover.ease) : 0;
+  const press = m.press ? ramp(appearEnd + (m.hover ? ht * 2 + 700 : 0), pt, 250, m.press.ease) : 0;
+  // A scroll effect: as if the page scrolled it through the window over the preview.
+  const scroll = m.scroll ? Math.min(1, t / (PREVIEW_MS - 200)) : null;
+  return poseAt(m, t, hover, press, scroll, extra);
 }

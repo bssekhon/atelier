@@ -152,7 +152,9 @@
   (`url` checked by `PROTOTYPE_URL` = `Document.LinkPattern`; `to` is "" for back/close/url). Transition `smart`:
   `doc/smart.ts` `smartFrame` (layers matched by type and name path). `pages/Present.tsx` keeps overlays and a history that
   plays back reversed. Figma: `Interaction` + `OverlaySettings` (overlay settings live on the overlay's frame).
-- Motion: `doc/motion.ts` (`LayerMotion` {appear {on load|view|repeat, pose, duration, delay, ease}, hover, press};
+- Motion: `doc/motion.ts` (`LayerMotion` {appear {on load|view|repeat, pose, duration, delay, ease}, hover/press {pose,
+  duration, ease out|spring}, scroll {from, to} (tokens s0./s1., Motion's scroll() over 'start end'→'end start';
+  `scrollProgress`), stagger ms on a parent (token g; `staggerDelay`: index among siblings with appear)};
   `checkMotion` = `Document.CheckMotion`; `motionAttr` writes `data-motion` — grammar `MOTION_ATTR`, which Keystone's
   `DesignMarkup.MotionRe` checks, so change both together; `poseAt`/`ease` for the canvas; `motionRuntime(from)` for exports).
   `render.ts` takes `DrawOptions.pose` (translate/rotate/scale about the centre, opacity, blur). Editor: `MotionSection` in

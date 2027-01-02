@@ -119,7 +119,12 @@ selection. Typing inside a styled word continues its style.
 * **Appear:** when the page loads, when it's scrolled into view, or each time it comes into view. Pick an effect (fade,
   slide up/down/in, grow, blur in) or set where it starts from yourself (opacity, x, y, scale, turn, blur), then the
   duration, delay and easing (ease out, in and out, in, linear, spring).
-* **On hover** and **On press:** scale, move and fade while the pointer is over it or pressing it.
+* **On scroll:** linked to scrolling, from how it looks as it comes in at the bottom of the window to how it looks as it
+  leaves at the top: parallax (slower or faster), zoom in, fade through, turn, or your own (move, scale, fade, turn).
+* **Stagger** (on a frame): the layers in it with an appear effect start one after another, this far apart. On a frame
+  that's a CMS list, the list's items come in one by one.
+* **On hover** and **On press:** scale, move and fade while the pointer is over it or pressing it; **Spring** settles them
+  with a little bounce.
 * **▶** in the section previews it on the canvas; **Present** plays it (appear effects start when the frame is shown or
   scrolled to, hover and press follow the pointer).
 * **In code and the library:** each layer gets a `data-motion` attribute (names and numbers only, such as

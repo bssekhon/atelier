@@ -3,7 +3,7 @@ import { toHtml, toReact } from './export';
 import { Layout } from './layout';
 import { buildComponent } from './library';
 import { applyOps, type DNode } from './model';
-import { checkMotion, MOTION_ATTR, motionAttr, poseAt } from './motion';
+import { checkMotion, MOTION_ATTR, motionAttr, poseAt, scrollProgress, staggerDelay } from './motion';
 
 const mono = { width: (s: string) => s.length * 8 };
 const docOf = (nodes: DNode[]) => {
@@ -33,6 +33,23 @@ describe('motion', () => {
     expect(poseAt(m, 200)).toMatchObject({ opacity: 0.5, y: 10 });
     expect(poseAt(m, 400)).toMatchObject({ opacity: 1, y: 0 });
     expect(poseAt({ hover: { scale: 1.1 } }, null, 0.5).scale).toBeCloseTo(1.05);
+  });
+
+  it('links to scrolling, staggers children and springs', () => {
+    const m = { scroll: { from: { y: 80, scale: 0.8 }, to: { y: -80, scale: 1.2 } }, hover: { scale: 1.05, ease: 'spring' as const }, stagger: 120 };
+    expect(checkMotion(m)).toBeNull();
+    expect(checkMotion({ scroll: { from: { duration: 3 }, to: {} } })).toMatch(/can't have duration/);
+    expect(checkMotion({ stagger: 5000 })).toMatch(/0 to 2000/);
+    expect(checkMotion({ hover: { ease: 'inout' } })).toMatch(/out, spring/);
+    const a = motionAttr(m)!;
+    expect(a).toBe('h.s=1.05 h.e=spring s0.y=80 s0.s=0.8 s1.y=-80 s1.s=1.2 g=120');
+    expect(MOTION_ATTR.test(a)).toBe(true);
+    expect(poseAt(m, null, 0, 0, 0.5)).toMatchObject({ y: 0, scale: 1 });
+    expect(poseAt(m, null, 0, 0, 0).y).toBe(80);
+    expect(scrollProgress(800, 100, 800)).toBe(0);
+    expect(scrollProgress(-100, 100, 800)).toBe(1);
+    const kids = [{ node: { motion: { appear: { on: 'view' } } } }, { node: {} }, { node: { motion: { appear: { on: 'view' } } } }, { node: { motion: { appear: { on: 'view' } } } }];
+    expect(kids.map((k) => staggerDelay({ stagger: 100 }, kids, k))).toEqual([0, 0, 100, 200]);
   });
 
   it('goes into code, exports and the library', () => {

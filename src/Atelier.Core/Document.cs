@@ -269,11 +269,35 @@ public sealed partial class Document
     {
         if (v is null) return;
         if (v is not JsonObject o) throw new DocumentException("Motion is an object.");
+        static double? Number(JsonNode? x) =>
+            x is JsonValue nv && nv.GetValueKind() == JsonValueKind.Number && double.TryParse(nv.ToJsonString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : null;
+        void Pose(JsonNode? p, string what)
+        {
+            if (p is null) return;
+            if (p is not JsonObject po) throw new DocumentException($"{what} is an object.");
+            foreach (var (k, x) in po)
+            {
+                if (!MotionRanges.TryGetValue(k, out var r) || k is "duration" or "delay") throw new DocumentException($"{what} can't have {k}.");
+                if (Number(x) is not { } d || d < r.Min || d > r.Max) throw new DocumentException($"Motion's {k} is a number from {r.Min} to {r.Max}.");
+            }
+        }
         foreach (var (part, val) in o)
         {
-            if (part is not ("appear" or "hover" or "press")) throw new DocumentException($"Motion can't have {part}.");
+            if (part is not ("appear" or "hover" or "press" or "scroll" or "stagger")) throw new DocumentException($"Motion can't have {part}.");
             if (val is null) continue;
+            if (part == "stagger")
+            {
+                if (Number(val) is not (>= 0 and <= 2000)) throw new DocumentException("A stagger is 0 to 2000 ms.");
+                continue;
+            }
             if (val is not JsonObject g) throw new DocumentException($"Motion's {part} is an object.");
+            if (part == "scroll")
+            {
+                foreach (var (k, _) in g) if (k is not ("from" or "to")) throw new DocumentException($"A scroll effect can't have {k}.");
+                Pose(g["from"], "A scroll effect's start");
+                Pose(g["to"], "A scroll effect's end");
+                continue;
+            }
             foreach (var (k, x) in g)
             {
                 if (part == "appear" && k == "on")
@@ -281,14 +305,14 @@ public sealed partial class Document
                     if (x is not JsonValue ov || !ov.TryGetValue<string>(out var on) || on is not ("load" or "view" or "repeat")) throw new DocumentException("An appear effect plays on load, view or repeat.");
                     continue;
                 }
-                if (part == "appear" && k == "ease")
+                if (k == "ease")
                 {
-                    if (x is not JsonValue ev || !ev.TryGetValue<string>(out var e) || e is not ("out" or "in" or "inout" or "linear" or "spring")) throw new DocumentException("An easing is out, in, inout, linear or spring.");
+                    var ok = x is JsonValue ev && ev.TryGetValue<string>(out var e) && (part == "appear" ? e is "out" or "in" or "inout" or "linear" or "spring" : e is "out" or "spring");
+                    if (!ok) throw new DocumentException(part == "appear" ? "An easing is out, in, inout, linear or spring." : "An easing here is out or spring.");
                     continue;
                 }
                 if (!MotionRanges.TryGetValue(k, out var r) || (part != "appear" && k is "blur" or "delay")) throw new DocumentException($"Motion's {part} can't have {k}.");
-                if (x is not JsonValue nv || nv.GetValueKind() != JsonValueKind.Number || !double.TryParse(nv.ToJsonString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) || d < r.Min || d > r.Max)
-                    throw new DocumentException($"Motion's {k} is a number from {r.Min} to {r.Max}.");
+                if (Number(x) is not { } d || d < r.Min || d > r.Max) throw new DocumentException($"Motion's {k} is a number from {r.Min} to {r.Max}.");
             }
             if (part == "appear" && g["on"] is null) throw new DocumentException("An appear effect says when it plays.");
         }

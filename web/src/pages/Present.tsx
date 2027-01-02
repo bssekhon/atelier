@@ -4,7 +4,7 @@ import { canvasMeasurer, drawBoxes, ImageCache } from '../doc/render';
 import { fontsRevision, loadBrandFonts, onFontsChanged } from '../doc/fonts';
 import { breakpointsOf } from '../doc/responsive';
 import { smartFrame } from '../doc/smart';
-import { appearDone, ease as easeOf, poseAt, type LayerMotion } from '../doc/motion';
+import { appearDone, ease as easeOf, poseAt, scrollProgress, staggerDelay, type LayerMotion } from '../doc/motion';
 import { DocStore } from '../doc/store';
 import { Sync } from '../doc/sync';
 import { PROTOTYPE_URL, type Interaction, type Transition } from '../doc/model';
@@ -27,7 +27,7 @@ export function Present({ fileId }: { fileId: string }) {
   const params = new URLSearchParams(location.search);
   const [store] = useState(() => new DocStore());
   const [ready, setReady] = useState(false);
-  const state = useRef<{ frame: string | null; history: { frame: string; how: Interaction | null }[]; anim: { from: string; t0: number; how: Interaction } | null; overlays: Overlay[]; hover: boolean; scroll: number; shown: Map<string, number>; seen: Map<string, number>; gestures: Map<string, { kind: 'hover' | 'press'; on: boolean; t: number }> }>({ frame: null, history: [], anim: null, overlays: [], hover: false, scroll: 0, shown: new Map(), seen: new Map(), gestures: new Map() });
+  const state = useRef<{ frame: string | null; history: { frame: string; how: Interaction | null }[]; anim: { from: string; t0: number; how: Interaction } | null; overlays: Overlay[]; hover: boolean; scroll: number; shown: Map<string, number>; seen: Map<string, number>; gestures: Map<string, { kind: 'hover' | 'press'; on: boolean; t: number; ease: 'out' | 'spring' }> }>({ frame: null, history: [], anim: null, overlays: [], hover: false, scroll: 0, shown: new Map(), seen: new Map(), gestures: new Map() });
   const [, force] = useState(0);
 
   useEffect(() => {
@@ -82,22 +82,25 @@ export function Present({ fileId }: { fileId: string }) {
     const gestureWeight = (id: string, kind: 'hover' | 'press', dur: number) => {
       const g = state.current.gestures.get(`${kind}:${id}`);
       if (!g) return 0;
-      const t = Math.min(1, (performance.now() - g.t) / Math.max(1, dur));
+      const t = Math.min(1, (performance.now() - g.t) / Math.max(1, dur * (g.ease === 'spring' ? 1.6 : 1)));
       if (t < 1) moreMotion = true;
-      return g.on ? easeOf('out', t) : 1 - easeOf('out', t);
+      return g.on ? easeOf(g.ease, t) : 1 - easeOf('out', t);
     };
-    const poseFor = (frameId: string) => (b: Box) => {
+    const poseFor = (frame: Box, place: Place) => (b: Box) => {
       const m = b.node.motion as LayerMotion | undefined;
       if (!m) return null;
       const st = state.current;
       const now = performance.now();
+      const extra = b.parent ? staggerDelay(b.parent.node.motion as LayerMotion | undefined, b.parent.children, b) : 0;
       let since: number | null = null;
       if (m.appear?.on) {
-        const start = m.appear.on === 'load' ? st.shown.get(frameId) ?? (st.shown.set(frameId, now), now) : st.seen.get(b.id);
+        const start = m.appear.on === 'load' ? st.shown.get(frame.id) ?? (st.shown.set(frame.id, now), now) : st.seen.get(b.id);
         since = start === undefined ? null : now - start;
-        if (since === null || !appearDone(m, since)) moreMotion = true;
+        if (since === null || !appearDone(m, since, extra)) moreMotion = true;
       }
-      return poseAt(m, since, m.hover ? gestureWeight(b.id, 'hover', m.hover.duration ?? 200) : 0, m.press ? gestureWeight(b.id, 'press', m.press.duration ?? 120) : 0);
+      // Scroll effects follow where the layer is in the window (as designed, before its own motion).
+      const scroll = m.scroll ? scrollProgress(place.y + (b.y - frame.y) * place.s, b.h * place.s, size().h) : null;
+      return poseAt(m, since, m.hover ? gestureWeight(b.id, 'hover', m.hover.duration ?? 200) : 0, m.press ? gestureWeight(b.id, 'press', m.press.duration ?? 120) : 0, scroll, extra);
     };
     /** Marks the layers with a scrolled appear effect that are now in the window (and, for "each time", those that left). */
     const watchView = (frame: Box, p: Place) => {
@@ -125,7 +128,7 @@ export function Present({ fileId }: { fileId: string }) {
       ctx.save();
       ctx.beginPath(); ctx.rect(b.x, b.y, b.w, b.h); ctx.clip();
       if (shown === b) watchView(b, p);
-      drawBoxes(ctx, [shown], { images, pose: shown === b ? poseFor(b.id) : undefined });
+      drawBoxes(ctx, [shown], { images, pose: shown === b ? poseFor(b, p) : undefined });
       ctx.restore();
       ctx.restore();
     };
@@ -274,7 +277,11 @@ export function Present({ fileId }: { fileId: string }) {
       const now = performance.now();
       let changed = false;
       for (const [k, g] of st.gestures) if (k.startsWith(kind + ':') && g.on && !want.has(k.slice(kind.length + 1))) { g.on = false; g.t = now; changed = true; }
-      for (const id of want) { const g = st.gestures.get(`${kind}:${id}`); if (!g || !g.on) { st.gestures.set(`${kind}:${id}`, { kind, on: true, t: now }); changed = true; } }
+      for (const id of want) {
+        const g = st.gestures.get(`${kind}:${id}`);
+        const e = (store.get(id.split('/').pop()!)?.motion as LayerMotion | undefined)?.[kind]?.ease === 'spring' ? 'spring' : 'out';
+        if (!g || !g.on) { st.gestures.set(`${kind}:${id}`, { kind, on: true, t: now, ease: e }); changed = true; }
+      }
       if (changed) redraw();
     };
     const mm = (e: MouseEvent) => {

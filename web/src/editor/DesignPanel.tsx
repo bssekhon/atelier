@@ -13,7 +13,7 @@ import { figmaNodeUrl } from './Figma';
 import type { EditorCtl } from './controller';
 import { brandFamilies, familyValue } from '../doc/fonts';
 import { ColorField, common, MIXED, NumberField, Section, Seg, Select, Val, VarButton } from './controls';
-import { APPEAR_PRESETS, type Appear, type AppearOn, type Ease, type Gesture, type LayerMotion } from '../doc/motion';
+import { APPEAR_PRESETS, SCROLL_PRESETS, type Appear, type AppearOn, type Ease, type Gesture, type LayerMotion, type Pose, type ScrollEffect } from '../doc/motion';
 
 const FONTS: [string, string][] = [
   ['', 'System UI'], ['Arial, Helvetica, sans-serif', 'Arial'], ['"Helvetica Neue", Helvetica, Arial, sans-serif', 'Helvetica'],
@@ -360,9 +360,19 @@ function MotionSection({ ctl, sel }: { ctl: EditorCtl; sel: Box[] }) {
   const setG = (g: 'hover' | 'press', p: Partial<Gesture> | null) => write({ ...m, [g]: p === null ? undefined : { ...(m[g] ?? {}), ...p } });
   const preset = ap ? APPEAR_PRESETS.find(([, , pose]) => ['opacity', 'x', 'y', 'scale', 'rotate', 'blur'].every((k) => (pose as Record<string, number | undefined>)[k] === (ap as unknown as Record<string, number | undefined>)[k]))?.[0] ?? 'custom' : 'none';
   const pctOf = (v: number | undefined, d = 1) => Math.round((v ?? d) * 100);
-  const any = !!(m.appear || m.hover || m.press);
+  const any = !!(m.appear || m.hover || m.press || m.scroll || m.stagger);
+  const sc = m.scroll;
+  const scrollPreset = sc ? SCROLL_PRESETS.find(([, , e]) => JSON.stringify(e) === JSON.stringify(sc))?.[0] ?? 'custom' : 'none';
+  const setEnd = (end: 'from' | 'to', p: Partial<Pose>) => {
+    const next: ScrollEffect = { from: { ...(sc?.from ?? {}) }, to: { ...(sc?.to ?? {}) } };
+    for (const [k, v] of Object.entries(p)) { if (v === undefined) delete (next[end] as Record<string, number>)[k]; else (next[end] as Record<string, number>)[k] = v; }
+    write({ ...m, scroll: next });
+  };
+  const hasKids = real.every((b) => b.children.length > 0);
+  // Preview the layers and what's in them (a stagger plays the children).
+  const previewIds = () => { const ids: string[] = []; const walk = (b: Box) => { ids.push(b.id); b.children.forEach(walk); }; real.forEach(walk); return ids; };
   return (
-    <Section title="Motion" actions={any && <button className="icon" title="Preview the motion on the canvas" aria-label="Preview motion" onClick={() => ctl.previewMotion(real.map((b) => b.id))}>▶</button>}>
+    <Section title="Motion" actions={any && <button className="icon" title="Preview the motion on the canvas" aria-label="Preview motion" onClick={() => ctl.previewMotion(previewIds())}>▶</button>}>
       {!same && <p className="muted small">The selected layers move differently. Changing it gives them all the same.</p>}
       <div className="row"><span className="label-cell">Appear</span>
         <Select label="When it appears" value={ap?.on ?? 'none'} options={APPEAR_ON} onChange={(v) => (v === 'none' ? write({ ...m, appear: undefined }) : setAp(ap ? { on: v } : { on: v, opacity: 0, y: 24, duration: 500, ease: 'out' }))} />
@@ -391,12 +401,35 @@ function MotionSection({ ctl, sel }: { ctl: EditorCtl; sel: Box[] }) {
           <div className="row"><span className="label-cell">Easing</span><Select label="Easing" value={ap.ease ?? 'out'} options={EASES} onChange={(v) => setAp({ ease: v })} /></div>
         </>
       )}
+      <div className="row"><span className="label-cell">On scroll</span>
+        <Select label="Scroll effect" value={scrollPreset} options={[['none', 'None'], ...SCROLL_PRESETS.map(([k, l]) => [k, l] as [string, string]), ['custom', 'Custom']]}
+          onChange={(k) => { if (k === 'none') write({ ...m, scroll: undefined }); else { const e = SCROLL_PRESETS.find(([id]) => id === k)?.[2]; if (e) write({ ...m, scroll: JSON.parse(JSON.stringify(e)) }); } }} />
+      </div>
+      {sc && (['from', 'to'] as const).map((end) => (
+        <div key={end}>
+          <p className="muted small">{end === 'from' ? 'As it comes in at the bottom:' : 'As it leaves at the top:'}</p>
+          <div className="row">
+            <NumberField label="Y" title="Moved down (px)" value={sc[end].y ?? 0} min={-2000} max={2000} onChange={(v) => setEnd(end, { y: v || undefined })} />
+            <NumberField label="Sc" title="Scale (%)" value={pctOf(sc[end].scale)} min={0} max={400} suffix="%" onChange={(v) => setEnd(end, { scale: v === 100 ? undefined : v / 100 })} />
+          </div>
+          <div className="row">
+            <NumberField label="Op" title="Opacity (%)" value={pctOf(sc[end].opacity)} min={0} max={100} suffix="%" onChange={(v) => setEnd(end, { opacity: v >= 100 ? undefined : v / 100 })} />
+            <NumberField label="°" title="Turned (degrees)" value={sc[end].rotate ?? 0} min={-720} max={720} onChange={(v) => setEnd(end, { rotate: v || undefined })} />
+          </div>
+        </div>
+      ))}
+      {hasKids && (
+        <div className="row"><span className="label-cell">Stagger</span>
+          <NumberField label="ms" title="The layers in it with an appear effect start one after another, this far apart (the items of a list too)" value={m.stagger ?? 0} min={0} max={2000} step={20} onChange={(v) => write({ ...m, stagger: v || undefined })} />
+        </div>
+      )}
       <label className="check"><input type="checkbox" checked={!!m.hover} onChange={(e) => setG('hover', e.target.checked ? { scale: 1.03, y: -2, duration: 200 } : null)} /> On hover</label>
       {m.hover && (
         <div className="row">
           <NumberField label="Sc" title="Scale on hover (%)" value={pctOf(m.hover.scale)} min={0} max={400} suffix="%" onChange={(v) => setG('hover', { scale: v === 100 ? undefined : v / 100 })} />
           <NumberField label="Y" title="Moved down on hover (px; negative lifts it)" value={m.hover.y ?? 0} min={-2000} max={2000} onChange={(v) => setG('hover', { y: v || undefined })} />
           <NumberField label="Op" title="Opacity on hover (%)" value={pctOf(m.hover.opacity)} min={0} max={100} suffix="%" onChange={(v) => setG('hover', { opacity: v >= 100 ? undefined : v / 100 })} />
+          <label className="check" title="Settle with a little bounce"><input type="checkbox" checked={m.hover.ease === 'spring'} onChange={(e) => setG('hover', { ease: e.target.checked ? 'spring' : undefined })} /> Spring</label>
         </div>
       )}
       <label className="check"><input type="checkbox" checked={!!m.press} onChange={(e) => setG('press', e.target.checked ? { scale: 0.97, duration: 120 } : null)} /> On press</label>
@@ -404,6 +437,7 @@ function MotionSection({ ctl, sel }: { ctl: EditorCtl; sel: Box[] }) {
         <div className="row">
           <NumberField label="Sc" title="Scale while pressed (%)" value={pctOf(m.press.scale)} min={0} max={400} suffix="%" onChange={(v) => setG('press', { scale: v === 100 ? undefined : v / 100 })} />
           <NumberField label="ms" title="Duration (milliseconds)" value={m.press.duration ?? 120} min={0} max={10000} step={10} onChange={(v) => setG('press', { duration: v })} />
+          <label className="check" title="Settle with a little bounce"><input type="checkbox" checked={m.press.ease === 'spring'} onChange={(e) => setG('press', { ease: e.target.checked ? 'spring' : undefined })} /> Spring</label>
         </div>
       )}
       {any && <p className="muted small">Plays on the published page and in the presentation. Visitors who ask their system for less motion don't see it.</p>}

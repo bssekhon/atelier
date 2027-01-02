@@ -100,6 +100,10 @@ public class DocumentTests
         Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "t1", props = new { motion = new { appear = new { on = "view", opacity = 3 } } } })));
         Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "t1", props = new { motion = new { appear = new { opacity = 0 } } } })));
         Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "t1", props = new { motion = new { hover = new { blur = 2 } } } })));
+        d.Apply(Ops(new { op = "set", id = "t1", props = new { motion = new { scroll = new { from = new { y = 80 }, to = new { y = -80, scale = 1.1 } }, stagger = 120, hover = new { scale = 1.05, ease = "spring" } } } }));
+        Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "t1", props = new { motion = new { scroll = new { from = new { delay = 80 } } } } })));
+        Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "t1", props = new { motion = new { stagger = 9000 } } })));
+        Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "t1", props = new { motion = new { press = new { ease = "linear" } } } })));
         Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "t1", props = new { motion = new { appear = new { on = "view", ease = "x\" onload=\"y" } } } })));
     }
 
