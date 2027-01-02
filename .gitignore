@@ -6,3 +6,9 @@ data/
 .vs/
 src/Atelier.Server/wwwroot/
 tsconfig.tsbuildinfo
+
+# Local secrets (API keys go in environment variables or user secrets, never in the repo)
+.env
+.env.*
+secrets.json
+appsettings.Local.json

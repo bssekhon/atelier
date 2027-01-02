@@ -74,7 +74,14 @@ public sealed class WebsiteImportService(IAtelierStore store, IWebsiteBrowserFac
             if (captured.Any(p => p.Captures.Values.Any(c => c["truncated"]?.GetValue<bool>() == true)))
                 warnings.Add("Some pages are very long or have a great many elements: the import stops 20,000 pixels down or at 3,000 elements.");
 
-            var conv = new WebsiteConverter().Convert(captured);
+            WebsiteConversion conv;
+            try { conv = new WebsiteConverter().Convert(captured); }
+            catch (Exception e) when (e is not (ApiException or OperationCanceledException))
+            {
+                // A fault in turning the pages into a design, not in the site: say so plainly; the details go to the log.
+                log.LogError(e, "Website import of {Url} failed while converting the pages.", captured[0].Url);
+                throw new ApiException(500, "The pages were read, but Atelier couldn't turn them into a design. The details are in the server's log; please report them.");
+            }
             var file = new DesignFile { Name = "Importing a website…", CreatedBy = user.Id, UpdatedBy = user.FullName, ProjectId = projectId };
             await store.SaveFileAsync(file);
             try

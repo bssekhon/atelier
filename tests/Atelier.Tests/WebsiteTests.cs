@@ -90,6 +90,13 @@ public class WebsiteTests
         section["flex"] = new JsonObject { ["dir"] = mobile ? "column" : "row", ["justify"] = "normal" };
         var main = B("body/main1", "main", 0, 70, width, cardsH, null, section);
         var footer = B("body/footer2", "footer", 0, 70 + cardsH, width, 90, "rgb(16, 42, 67)", T("body/footer2/span0", pad, 70 + cardsH + 34, 200, 21, "© 2027 Harbor Health", 14, "rgb(188, 204, 220)"));
+        if (width < 1000)
+        {
+            // Below desktop: a "call us" bar with a centred line, in a box that isn't there at desktop width.
+            var call = T("body/footer2/div1/span0", pad, 70 + cardsH + 62, width - 2 * pad, 21, "Call us: 555 0100", 14, "rgb(255, 255, 255)");
+            call["font"]!["align"] = "center";
+            footer["children"]!.AsArray().Add(B("body/footer2/div1", "div", pad, 70 + cardsH + 60, width - 2 * pad, 25, "rgb(31, 111, 139)", call));
+        }
         var root = B("body", "body", 0, 0, width, 70 + cardsH + 90, null, header, main, footer);
         return new JsonObject { ["title"] = title + " – Harbor Health", ["width"] = width, ["height"] = 70 + cardsH + 90, ["bg"] = "rgb(255, 255, 255)", ["root"] = root, ["fonts"] = new JsonArray(
             new JsonObject { ["family"] = "Brand Sans", ["weight"] = "400", ["style"] = "normal", ["src"] = new JsonArray(new JsonObject { ["url"] = "https://harbor.example/brand.woff2", ["format"] = "woff2" }) }) };
@@ -157,6 +164,12 @@ public class WebsiteTests
         Assert.Contains(nodes, n => n["type"]?.ToString() == "variable" && n["name"]?.ToString() == "Text size/Body");
         Assert.Contains(nodes, n => n["vars"]?["fill"] is not null);
 
+        // A text in a box that only shows below desktop width: placed at the width it first shows at, resized at the next.
+        var callUs = nodes.First(n => n["type"]?.ToString() == "text" && n["text"]?.ToString() == "Call us: 555 0100" && doc.Get(n["parent"]!.ToString())?["visible"]?.GetValue<bool>() == false);
+        // Placed from the tablet width it first shows at (720 wide, with room on both sides for a centred line), resized on mobile.
+        Assert.Equal((-28.8, 2d, 777.6), (callUs["x"]!.GetValue<double>(), callUs["y"]!.GetValue<double>(), callUs["w"]!.GetValue<double>()));
+        Assert.Equal((-41.88, 353.16), (callUs["bp"]!["mobile"]!["x"]!.GetValue<double>(), callUs["bp"]!["mobile"]!["w"]!.GetValue<double>()));
+
         // Links between imported pages are prototype clicks; the site's font is listed.
         Assert.Contains(nodes, n => n["overrides"]?.AsObject().Any(kv => kv.Value?["onClick"]?["to"]?.ToString() == "wp2f") == true
             || n["onClick"]?["to"]?.ToString() == "wp2f");
@@ -185,6 +198,8 @@ public class WebsiteTests
         .card h3 { margin: 16px 20px 8px; } .card p { margin: 0 20px 20px; }
         .ic { display: block; margin: 16px 20px 0; color: #1f6f8b; } .logo { display: flex; align-items: center; gap: 8px; }
         footer { background: #102a43; color: #bcccdc; padding: 24px 40px; }
+        .cta { display: flex; flex-direction: column; gap: 12px; padding: 40px; text-align: center; background: #f0f4f8; }
+        .cta h2 { margin: 0; font-size: 28px; } .cta p { margin: 0; }
         #cookie-banner { position: fixed; bottom: 0; left: 0; right: 0; background: #000; color: #fff; padding: 20px; }
         @media (max-width: 767px) { .cards { flex-direction: column; } header nav { display: none; } .menu { display: block; } }
         """;
@@ -202,7 +217,8 @@ public class WebsiteTests
         <div class="card"><img src="/a.png" alt="A">{{Icon("M5 12l5 5L20 7")}}<h3>Primary care</h3><p>Check-ups for the whole family.</p></div>
         <div class="card"><img src="/b.png" alt="B">{{Icon("M12 21C5 15 3 12 3 8.5A4.5 4.5 0 0 1 12 6a4.5 4.5 0 0 1 9 2.5c0 3.5-2 6.5-9 12.5z")}}<h3>Heart health</h3><p>Same-week appointments.</p></div>
         <div class="card"><img src="/a.png" alt="C">{{Icon("M5 12l5 5L20 7")}}<h3>Children</h3><p>Newborns to teens.</p></div>
-        </section></main><footer>© 2027 Harbor Health <svg class="badge" width="20" height="20"><defs><linearGradient id="g"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient></defs><rect width="20" height="20" fill="url(#g)"/></svg></footer>
+        </section>
+        <section class="cta"><h2>Book a visit today</h2><p>Call us or book online.</p></section></main><footer>© 2027 Harbor Health <svg class="badge" width="20" height="20"><defs><linearGradient id="g"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient></defs><rect width="20" height="20" fill="url(#g)"/></svg></footer>
         <img src="http://169.254.169.254/latest/meta-data" alt="" width="1" height="1">
         <div id="cookie-banner">We use cookies.</div></body></html>
         """;

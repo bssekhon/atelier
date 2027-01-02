@@ -352,7 +352,11 @@ function MotionSection({ ctl, sel }: { ctl: EditorCtl; sel: Box[] }) {
   const same = all.every((m) => JSON.stringify(m) === JSON.stringify(all[0]));
   const m: LayerMotion = (same ? all[0] : null) ?? {};
   const write = (next: LayerMotion) => {
-    const clean = Object.fromEntries(Object.entries(next).filter(([, v]) => v)) as LayerMotion;
+    // Leave out unset values at every level: an empty setting (say, no delay) sent as null is refused by the server,
+    // which used to put the old effect back.
+    const strip = (o: unknown): unknown => (o && typeof o === 'object' && !Array.isArray(o)
+      ? Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => [k, strip(v)])) : o);
+    const clean = strip(Object.fromEntries(Object.entries(next).filter(([, v]) => v))) as LayerMotion;
     ctl.setProps(real.map((b) => b.id), { motion: Object.keys(clean).length ? clean : null });
   };
   const ap = m.appear;

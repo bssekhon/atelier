@@ -105,6 +105,12 @@ public class DocumentTests
         Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "t1", props = new { motion = new { stagger = 9000 } } })));
         Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "t1", props = new { motion = new { press = new { ease = "linear" } } } })));
         Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "t1", props = new { motion = new { appear = new { on = "view", ease = "x\" onload=\"y" } } } })));
+        // An empty setting sent as null (no delay) is left out, not refused: refusing it put the old effect back.
+        d.Apply((JsonArray)JsonNode.Parse("""[{"op":"set","id":"t1","props":{"motion":{"appear":{"on":"view","opacity":0,"scale":0.9,"duration":500,"delay":null,"ease":"out"},"hover":null}}}]""")!);
+        var ap = d.Get("t1")!["motion"]!["appear"]!.AsObject();
+        Assert.False(ap.ContainsKey("delay"));
+        Assert.Equal(0.9, ap["scale"]!.GetValue<double>());
+        Assert.False(d.Get("t1")!["motion"]!.AsObject().ContainsKey("hover"));
     }
 
     [Fact]

@@ -92,7 +92,9 @@
   path `p`; wrappers that draw nothing and hold one child in the same place are dropped; `StackOf` turns children into auto layout
   only when they're evenly spaced at that width (else absolute, with `layout: none` as a breakpoint override); components from
   shared header/footer/nav (`TopLandmarks`) and repeated siblings (`Sig`), instances get overrides and every breakpoint's own w/h
-  so the component's `bp` isn't used; tokens bind `vars` except where an instance overrides that prop). Server: `website-capture.js`
+  so the component's `bp` isn't used; tokens bind `vars` except where an instance overrides that prop; a layer that only shows
+  at smaller widths, and everything inside it, takes its base position from the first width it shows at (`Layouts`' `baseBp`);
+  fonts are listed from pages and components). Server: `website-capture.js`
   (embedded; runs in the page, read-only), `WebsiteBrowser.cs` (headless Chrome/Edge over the DevTools protocol with no packages;
   `AddressGuard` checks every request through Fetch.requestPaused, WebSockets blocked, fresh profile deleted after),
   `Website.cs` (`WebsiteImportService`: pages, shots via `ShotsToTake`/`ShotKey`, pictures and fonts downloaded with redirects

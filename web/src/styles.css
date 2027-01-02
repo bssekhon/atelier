@@ -97,7 +97,8 @@ kbd { font: 11px ui-monospace, monospace; border: 1px solid var(--line); border-
 
 /* ------------------------------------------------------------------ editor shell */
 .editor { display: grid; grid-template-rows: 44px 1fr; height: 100%; overflow: hidden; }
-.editor-top { display: flex; align-items: center; gap: 8px; padding: 0 10px; background: #2c2c2c; color: #fff; }
+/* Its own layer above the canvas and panels, so menus that drop out of it (notifications, zoom, share) show on top. */
+.editor-top { display: flex; align-items: center; gap: 8px; padding: 0 10px; background: #2c2c2c; color: #fff; position: relative; z-index: 60; }
 .editor-top button { background: transparent; border-color: #4a4a4a; color: #fff; }
 .editor-top button:hover:not(:disabled) { background: #3d3d3d; }
 .editor-top button.primary { background: var(--accent); border-color: var(--accent); }
@@ -426,14 +427,20 @@ fieldset.hook input:not([type=checkbox]), fieldset.hook select { min-width: 160p
 .library-add label { flex: 1; }
 
 /* Breakpoints */
-.bp-switch { display: flex; gap: 0; border: 1px solid #555; border-radius: 6px; overflow: hidden; margin-right: 8px; }
-.bp-switch button { border: none; border-radius: 0; background: transparent; color: #ccc; padding: 4px 8px; font-size: 12px; white-space: nowrap; }
-.bp-switch button.on { background: #444; color: #fff; }
-.bp-switch button + button { border-left: 1px solid #555; }
+.bp-switch { display: flex; gap: 0; border: 1px solid #6a6a6a; border-radius: 6px; overflow: hidden; margin-right: 8px; }
+.editor-top .bp-switch button { display: inline-flex; align-items: center; gap: 5px; border: none; border-radius: 0; background: transparent; color: #e8e8e8; padding: 4px 9px; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.editor-top .bp-switch button:hover:not(.on) { background: #3d3d3d; color: #fff; }
+.editor-top .bp-switch button.on { background: var(--accent); color: #fff; }
+.editor-top .bp-switch button:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
+.bp-switch button + button { border-left: 1px solid #6a6a6a; }
+.bp-switch svg { flex: none; }
+/* Narrow windows: icons only (names stay in the tooltips and for screen readers). */
+@media (max-width: 1599px) { .bp-switch .bp-name { display: none; } .editor-top .bp-switch button { padding: 4px 8px; } }
 .bp-switch .bp-label { align-self: center; padding: 0 8px; font-size: 11px; color: #ffd98a; white-space: nowrap; border-left: 1px solid #555; }
 /* The top bar never widens the editor: what doesn't fit is cut off at the file title, not the panels. */
 .editor { grid-template-columns: minmax(0, 1fr); }
-.editor-top { min-width: 0; overflow: hidden; }
+/* Not overflow: hidden here: that clipped the notification menu. .editor already clips anything wider than the window. */
+.editor-top { min-width: 0; overflow: visible; }
 .editor-top > * { flex-shrink: 0; }
 .editor-top > .file-title { flex-shrink: 1; min-width: 0; overflow: hidden; }
 .editor-top > .grow { flex-shrink: 1; min-width: 0; }

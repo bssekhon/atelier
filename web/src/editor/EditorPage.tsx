@@ -100,8 +100,8 @@ export function EditorPage({ fileId, me }: { fileId: string; me: User }) {
         </div>
         <div className="grow" />
         <div className="bp-switch" role="group" aria-label="Breakpoint" title="Design at another screen width: frames marked Responsive take that width, and layout changes inside them apply at that width only">
-          <button className={!ctl.store.breakpoint ? 'on' : ''} aria-pressed={!ctl.store.breakpoint} aria-label="Desktop" title="Desktop: the base design" onClick={() => ctl.setBreakpoint(null)}>🖥</button>
-          {ctl.breakpoints.map((b) => <button key={b.id} className={ctl.store.breakpoint?.id === b.id ? 'on' : ''} aria-pressed={ctl.store.breakpoint?.id === b.id} aria-label={b.name} onClick={() => ctl.setBreakpoint(b.id)} title={`${b.name}: up to ${b.maxWidth}px wide (shown at ${b.width}px)`}>{b.id === 'mobile' ? '📱' : b.id === 'tablet' ? '▯' : b.name}</button>)}
+          <button className={!ctl.store.breakpoint ? 'on' : ''} aria-pressed={!ctl.store.breakpoint} aria-label="Desktop" title="Desktop: the base design" onClick={() => ctl.setBreakpoint(null)}><BpIcon id="desktop" /><span className="bp-name">Desktop</span></button>
+          {ctl.breakpoints.map((b) => <button key={b.id} className={ctl.store.breakpoint?.id === b.id ? 'on' : ''} aria-pressed={ctl.store.breakpoint?.id === b.id} aria-label={b.name} onClick={() => ctl.setBreakpoint(b.id)} title={`${b.name}: up to ${b.maxWidth}px wide (shown at ${b.width}px)`}><BpIcon id={b.id} /><span className="bp-name">{b.name}</span></button>)}
         </div>
         <Bell me={me} dark />
         <div className="peers" aria-label="People here">
@@ -278,3 +278,13 @@ function DraftChip({ ctl, onReview }: { ctl: EditorCtl; onReview: () => void }) 
     </span>
   );
 }
+
+/** Line icons for the breakpoint switch: a monitor, a tablet, a phone; other breakpoints get a ruler. */
+function BpIcon({ id }: { id: string }) {
+  const common = { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true };
+  if (id === 'desktop') return <svg {...common}><rect x="1.5" y="2.5" width="13" height="8.5" rx="1" /><path d="M6 14h4M8 11v3" /></svg>;
+  if (id === 'tablet') return <svg {...common}><rect x="3" y="1.5" width="10" height="13" rx="1.5" /><path d="M7 12.2h2" /></svg>;
+  if (id === 'mobile') return <svg {...common}><rect x="4.5" y="1.5" width="7" height="13" rx="1.5" /><path d="M7.2 12.2h1.6" /></svg>;
+  return <svg {...common}><path d="M1.5 6h13v4h-13zM4 6v2M7 6v2.5M10 6v2M13 6v2" /></svg>;
+}
+

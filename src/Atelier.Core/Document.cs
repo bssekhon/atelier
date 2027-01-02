@@ -271,10 +271,14 @@ public sealed partial class Document
         if (v is not JsonObject o) throw new DocumentException("Motion is an object.");
         static double? Number(JsonNode? x) =>
             x is JsonValue nv && nv.GetValueKind() == JsonValueKind.Number && double.TryParse(nv.ToJsonString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : null;
+        // An empty setting may come as null (checkMotion in the editor skips those too): drop it rather than refuse the edit.
+        static void DropNulls(JsonObject j) { foreach (var k in j.Where(x => x.Value is null).Select(x => x.Key).ToList()) j.Remove(k); }
+        DropNulls(o);
         void Pose(JsonNode? p, string what)
         {
             if (p is null) return;
             if (p is not JsonObject po) throw new DocumentException($"{what} is an object.");
+            DropNulls(po);
             foreach (var (k, x) in po)
             {
                 if (!MotionRanges.TryGetValue(k, out var r) || k is "duration" or "delay") throw new DocumentException($"{what} can't have {k}.");
@@ -291,6 +295,7 @@ public sealed partial class Document
                 continue;
             }
             if (val is not JsonObject g) throw new DocumentException($"Motion's {part} is an object.");
+            DropNulls(g);
             if (part == "scroll")
             {
                 foreach (var (k, _) in g) if (k is not ("from" or "to")) throw new DocumentException($"A scroll effect can't have {k}.");

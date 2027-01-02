@@ -108,7 +108,7 @@ public sealed class WebsiteConverter
         var components = Components(tops.Select(t => t.Frame).ToList());
         Tokens(tops.Select(t => t.Frame).Concat(components).ToList());
         Links(tops.Select(t => t.Frame).Concat(components));
-        Fonts(pages);
+        Fonts(pages, components);
 
         // Root order: the web pages, then the components page; variables after them. Emitted with parents first.
         var pageKeys = tops.Select(_ => NextKey("root")).ToList();
@@ -498,7 +498,10 @@ public sealed class WebsiteConverter
     {
         foreach (var n in Walk(frame))
         {
-            var baseBp = n.HiddenBase ? n.Bp.Keys.FirstOrDefault(k => n.Bp[k]["visible"]?.GetValue<bool>() == true) ?? "" : "";
+            // Where the layer's own position comes from: desktop, or, for one that only shows at smaller widths (and everything
+            // inside it), the first width it shows at.
+            var baseBp = n.HiddenBase ? n.Bp.Keys.FirstOrDefault(k => n.Bp[k]["visible"]?.GetValue<bool>() == true) ?? ""
+                : n.At.ContainsKey("") ? "" : Breakpoints.Select(b => b.Id).FirstOrDefault(n.At.ContainsKey) ?? "";
             if (n.Parent is not null)
             {
                 Place(n, baseBp, n.Props);
@@ -559,7 +562,15 @@ public sealed class WebsiteConverter
                 var one = OneLine(o["h"] ?? n.Props["h"], o["fontSize"] ?? n.Props["fontSize"], o["lineHeight"] ?? n.Props["lineHeight"]);
                 var size = one && (row || (o["textAlign"]?.ToString() ?? align) is null) ? "auto-width" : "auto-height";
                 if (size != n.Props["textSize"]?.ToString()) o["textSize"] = size;
-                if (one && size == "auto-height" && o["w"] != null) { var t = new JsonObject { ["x"] = (o["x"] ?? n.Props["x"])?.DeepClone(), ["w"] = o["w"]!.DeepClone() }; Slack(t, o["textAlign"]?.ToString() ?? align ?? "left"); o["x"] = t["x"]!.DeepClone(); o["w"] = t["w"]!.DeepClone(); }
+                // Room for a centred or right-aligned label at this width. A text placed by auto layout has no x: only its width grows.
+                if (one && size == "auto-height" && o["w"] != null)
+                {
+                    var x = o["x"] ?? n.Props["x"];
+                    var t = new JsonObject { ["x"] = x?.DeepClone() ?? 0, ["w"] = o["w"]!.DeepClone() };
+                    Slack(t, o["textAlign"]?.ToString() ?? align ?? "left");
+                    if (x != null) o["x"] = t["x"]!.DeepClone();
+                    o["w"] = t["w"]!.DeepClone();
+                }
             }
         }
     }
@@ -869,9 +880,10 @@ public sealed class WebsiteConverter
         return (u.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? u.Host[4..] : u.Host).ToLowerInvariant() + path + u.Query;
     }
 
-    private void Fonts(IReadOnlyList<WebsitePage> pages)
+    private void Fonts(IReadOnlyList<WebsitePage> pages, IEnumerable<N> components)
     {
-        var used = _frames.SelectMany(f => Walk(f.Frame)).Select(n => n.Props["fontFamily"]?.ToString()).Where(s => s != null)
+        // The families the design's texts use: on the pages and in the components made from them (a shared header or footer).
+        var used = _frames.Select(f => f.Frame).Concat(components).SelectMany(Walk).Select(n => n.Props["fontFamily"]?.ToString()).Where(s => s != null)
             .Select(s => s!.Split(',')[0].Trim().Trim('"', '\'')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var seen = new HashSet<string>();
         foreach (var f in pages.SelectMany(p => p.Captures.Values).SelectMany(c => (c["fonts"] as JsonArray ?? []).OfType<JsonObject>()))
