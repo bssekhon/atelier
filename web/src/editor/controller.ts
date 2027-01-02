@@ -7,11 +7,12 @@ import { Box, Layout, hasLayout, walk } from '../doc/layout';
 import { CONTAINERS, DNode, NodeType, Op, ROOT, newId, partOf, SHARED } from '../doc/model';
 import { canvasMeasurer, ImageCache } from '../doc/render';
 import { CheckIssue, runChecks } from '../doc/checks';
+import { endPathEdit, PathEdit, penFinish, PenState } from './vectors';
 import { publishApproved, saveApprovedThumbnail, thumbnail } from './publish';
 import { DocStore } from '../doc/store';
 import { Sync } from '../doc/sync';
 
-export type Tool = 'select' | 'frame' | 'rect' | 'ellipse' | 'text' | 'hand' | 'comment';
+export type Tool = 'select' | 'frame' | 'rect' | 'ellipse' | 'pen' | 'text' | 'hand' | 'comment';
 export type Tab = 'design' | 'prototype' | 'code' | 'checks' | 'comments';
 export interface Camera { x: number; y: number; zoom: number }
 export interface Rect { x: number; y: number; w: number; h: number }
@@ -26,6 +27,9 @@ export class EditorCtl {
   selection: string[] = [];
   tool: Tool = 'select';
   camera: Camera = { x: -80, y: -80, zoom: 1 };
+  /** Drawing with the pen (points so far), and editing a vector's points. */
+  pen: PenState | null = null;
+  pathEdit: PathEdit | null = null;
   hover: string | null = null;
   editingText: string | null = null;
   tab: Tab = 'design';
@@ -255,16 +259,23 @@ export class EditorCtl {
 
   // ------------------------------------------------------------------ selection and view
   select(ids: string[]) {
+    if (this.pathEdit && !(ids.length === 1 && ids[0] === this.pathEdit.id)) endPathEdit(this);
     this.selection = ids;
     this.editingText = null;
     this.sync.presence({ selection: ids.filter((i) => this.isReal(i)) });
     this.emit();
     this.redraw();
   }
-  setTool(t: Tool) { this.tool = t; this.emit(); }
+  setTool(t: Tool) {
+    if (t !== 'pen' && this.pen) penFinish(this);
+    if (t !== 'select') endPathEdit(this);
+    this.tool = t; this.emit(); this.redraw();
+  }
   setTab(t: Tab) { this.tab = t; this.emit(); this.redraw(); }
   setPage(id: string) {
     if (!this.store.get(id) || id === this.pageId) return;
+    this.pen = null;
+    endPathEdit(this);
     this.pageId = id;
     this.selection = [];
     this.editingText = null;
@@ -399,7 +410,7 @@ export class EditorCtl {
   change(ops: Op[]) { if (this.guard()) return this.store.change(ops); return false; }
 
   nameFor(type: NodeType) {
-    const label: Record<string, string> = { frame: 'Frame', rect: 'Rectangle', ellipse: 'Ellipse', text: 'Text', image: 'Image', component: 'Component', instance: 'Instance' };
+    const label: Record<string, string> = { frame: 'Frame', rect: 'Rectangle', ellipse: 'Ellipse', vector: 'Vector', text: 'Text', image: 'Image', component: 'Component', instance: 'Instance' };
     const base = label[type] ?? type;
     let max = 0;
     for (const n of this.store.nodes.values()) { const m = new RegExp(`^${base} (\\d+)$`).exec(n.name ?? ''); if (m) max = Math.max(max, +m[1]); }

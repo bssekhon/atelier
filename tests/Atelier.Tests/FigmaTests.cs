@@ -68,6 +68,71 @@ public class FigmaTests
     private static JsonObject N(FigmaConversion c, string figmaId) => c.Nodes.Single(n => n["id"]!.ToString() == FigmaConverter.Id(figmaId));
 
     [Fact]
+    public void Vector_layers_become_editable_vectors_from_their_outlines()
+    {
+        var black = """{ "type": "SOLID", "color": { "r": 0, "g": 0, "b": 0, "a": 1 } }""";
+        var blue = """{ "type": "SOLID", "color": { "r": 0, "g": 0.2, "b": 0.4, "a": 1 } }""";
+        var circle = "M10 0 C15.52 0 20 4.48 20 10 C20 15.52 15.52 20 10 20 C4.48 20 0 15.52 0 10 C0 4.48 4.48 0 10 0 Z";
+        var file = (JsonObject)JsonNode.Parse($$"""
+            { "name": "Icons", "version": "1", "document": { "id": "0:0", "type": "DOCUMENT", "children": [
+              { "id": "0:1", "type": "CANVAS", "name": "Page", "children": [
+                { "id": "4:1", "type": "VECTOR", "name": "Check", "absoluteBoundingBox": { "x": 100, "y": 50, "width": 24, "height": 24 },
+                  "fills": [ {{black}} ], "strokes": [ {{blue}} ], "strokeWeight": 2, "strokeAlign": "CENTER", "strokeCap": "ROUND", "strokeJoin": "ROUND",
+                  "fillGeometry": [ { "path": "M2 12L9 19L22 4L22 20Z", "windingRule": "NONZERO" } ] },
+                { "id": "4:2", "type": "LINE", "name": "Rule", "absoluteBoundingBox": { "x": 0, "y": 300, "width": 100, "height": 0 },
+                  "fills": [], "strokes": [ {{blue}} ], "strokeWeight": 2, "strokeGeometry": [ { "path": "M0 -1L100 -1L100 1L0 1Z", "windingRule": "NONZERO" } ] },
+                { "id": "4:3", "type": "BOOLEAN_OPERATION", "name": "Ring", "absoluteBoundingBox": { "x": 200, "y": 0, "width": 20, "height": 20 }, "cornerRadius": 4,
+                  "fills": [ {{black}} ], "fillGeometry": [ { "path": "{{circle}}", "windingRule": "EVENODD" } ],
+                  "children": [ { "id": "4:31", "type": "ELLIPSE", "name": "Inner", "absoluteBoundingBox": { "x": 205, "y": 5, "width": 10, "height": 10 }, "fills": [ {{black}} ] } ] },
+                { "id": "4:4", "type": "VECTOR", "name": "Fancy", "absoluteBoundingBox": { "x": 300, "y": 0, "width": 20, "height": 20 },
+                  "fills": [ { "type": "GRADIENT_LINEAR", "gradientStops": [] } ], "fillGeometry": [ { "path": "{{circle}}", "windingRule": "NONZERO" } ] },
+                { "id": "4:5", "type": "VECTOR", "name": "Turned", "rotation": 0.3, "absoluteBoundingBox": { "x": 400, "y": 0, "width": 20, "height": 20 },
+                  "fills": [ {{black}} ], "fillGeometry": [ { "path": "{{circle}}", "windingRule": "NONZERO" } ] },
+                { "id": "5:1", "type": "COMPONENT", "name": "Icon button", "absoluteBoundingBox": { "x": 0, "y": 400, "width": 40, "height": 40 }, "fills": [],
+                  "children": [ { "id": "5:2", "type": "VECTOR", "name": "Icon", "absoluteBoundingBox": { "x": 10, "y": 410, "width": 20, "height": 20 },
+                                  "fills": [ {{black}} ], "fillGeometry": [ { "path": "{{circle}}", "windingRule": "NONZERO" } ] } ] },
+                { "id": "5:3", "type": "INSTANCE", "name": "Red icon button", "componentId": "5:1", "absoluteBoundingBox": { "x": 100, "y": 400, "width": 40, "height": 40 },
+                  "children": [ { "id": "I5:3;5:2", "type": "VECTOR", "name": "Icon", "absoluteBoundingBox": { "x": 110, "y": 410, "width": 20, "height": 20 },
+                                  "fills": [ { "type": "SOLID", "color": { "r": 1, "g": 0, "b": 0, "a": 1 } } ], "fillGeometry": [ { "path": "{{circle}}", "windingRule": "NONZERO" } ] } ] }
+              ] } ] } }
+            """)!;
+        var c = new FigmaConverter().Convert(file, null);
+
+        var check = N(c, "4:1");
+        Assert.Equal(("vector", 102.0, 54.0, 20.0, 16.0), (check["type"]!.ToString(), check["x"]!.GetValue<double>(), check["y"]!.GetValue<double>(), check["w"]!.GetValue<double>(), check["h"]!.GetValue<double>()));
+        Assert.Equal("M0 8 L7 15 L20 0 L20 16 Z", check["path"]!.ToString());
+        Assert.Equal(("#000000", "#003366", 2.0, "round", "round"), (check["fill"]!["color"]!.ToString(), check["stroke"]!["color"]!.ToString(), check["stroke"]!["width"]!.GetValue<double>(), check["strokeCap"]!.ToString(), check["strokeJoin"]!.ToString()));
+
+        // A stroke-only line is drawn from its stroke's outline, filled with the stroke colour.
+        var rule = N(c, "4:2");
+        Assert.Equal(("vector", 299.0, 100.0, 2.0, "#003366"), (rule["type"]!.ToString(), rule["y"]!.GetValue<double>(), rule["w"]!.GetValue<double>(), rule["h"]!.GetValue<double>(), rule["fill"]!["color"]!.ToString()));
+        Assert.Null(rule["stroke"]);
+
+        // A boolean group is its result: one even-odd vector, measured on the curve, no radius, its parts left out.
+        var ring = N(c, "4:3");
+        Assert.Equal(("vector", "evenodd", 20.0, 20.0), (ring["type"]!.ToString(), ring["fillRule"]!.ToString(), ring["w"]!.GetValue<double>(), ring["h"]!.GetValue<double>()));
+        Assert.Null(ring["radius"]);
+        Assert.DoesNotContain(c.Nodes, n => n["id"]!.ToString() == FigmaConverter.Id("4:31"));
+
+        // What a vector can't show exactly stays a picture.
+        Assert.Equal("image", N(c, "4:4")["type"]!.ToString());
+        Assert.Equal("image", N(c, "4:5")["type"]!.ToString());
+        Assert.Equal(2, c.Renders.Count);
+
+        // A recoloured icon in an instance is an override on the component's vector.
+        Assert.Equal("vector", N(c, "5:2")["type"]!.ToString());
+        Assert.Equal("#ff0000", N(c, "5:3")["overrides"]![FigmaConverter.Id("5:2")]!["fill"]!["color"]!.ToString());
+
+        // Every vector is accepted by the document.
+        var doc = Document.CreateNew("Icons");
+        var page = c.Nodes.First(n => n["type"]!.ToString() == "page");
+        Assert.NotNull(page);
+        var ops = new JsonArray(c.Nodes.Select(n => (JsonNode)new JsonObject { ["op"] = "create", ["node"] = n.DeepClone() }).ToArray());
+        doc.Apply(ops);
+        Assert.Equal("vector", doc.Get(FigmaConverter.Id("4:1"))!["type"]!.ToString());
+    }
+
+    [Fact]
     public void Gradients_effects_and_blend_modes_come_across_as_editable_layers()
     {
         var file = (JsonObject)JsonNode.Parse("""

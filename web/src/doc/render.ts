@@ -3,6 +3,7 @@ import { fontsRevision } from './fonts';
 import { assetUrl } from '../api';
 import type { Box } from './layout';
 import { BLEND_MODES, blurOf, canvasPaint, shadowsOf } from './effects';
+import { segsOf, tracePath } from './path';
 
 export class ImageCache {
   private images = new Map<string, HTMLImageElement>();
@@ -37,6 +38,11 @@ export interface DrawOptions {
 
 export function shapePath(ctx: CanvasRenderingContext2D, b: Box, begin = true) {
   if (begin) ctx.beginPath();
+  if (b.node.type === 'vector') {
+    const vw = b.node.vw || b.w || 1, vh = b.node.vh || b.h || 1;
+    tracePath(ctx, segsOf(b.node.path), b.x, b.y, b.w / vw, b.h / vh);
+    return;
+  }
   if (b.node.type === 'ellipse') {
     const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
     ctx.moveTo(cx + Math.max(0, b.w / 2), cy);
@@ -50,6 +56,7 @@ export function shapePath(ctx: CanvasRenderingContext2D, b: Box, begin = true) {
 
 /** The box grown (or shrunk, for a negative d) by d on every side, corners following as CSS spread does. */
 function inflate(b: Box, d: number): Box {
+  if (b.node.type === 'vector') return b;
   const w = Math.max(0, b.w + d * 2), h = Math.max(0, b.h + d * 2);
   const r = b.node.radius ?? 0;
   return { ...b, x: b.x + (b.w - w) / 2, y: b.y + (b.h - h) / 2, w, h, node: { ...b.node, radius: r > 0 ? Math.max(0, r + d) : 0 } };
@@ -135,7 +142,7 @@ function drawBox(ctx: CanvasRenderingContext2D, b: Box, o: DrawOptions) {
     ctx.globalAlpha *= n.fill!.opacity ?? 1;
     ctx.fillStyle = canvasPaint(ctx, n.fill!, b);
     shapePath(ctx, b);
-    ctx.fill();
+    ctx.fill(n.type === 'vector' && n.fillRule === 'evenodd' ? 'evenodd' : 'nonzero');
     ctx.restore();
   }
   if (n.type === 'image') {
@@ -177,7 +184,15 @@ function drawBox(ctx: CanvasRenderingContext2D, b: Box, o: DrawOptions) {
     for (const c of b.children) drawBox(ctx, c, o);
     ctx.restore();
   }
-  if (n.stroke && n.stroke.width > 0) {
+  if (n.type === 'vector' && n.stroke && n.stroke.width > 0) {
+    // A vector's line is centred on its outline, as in SVG.
+    shapePath(ctx, b);
+    ctx.lineWidth = n.stroke.width;
+    ctx.lineCap = n.strokeCap ?? 'butt';
+    ctx.lineJoin = n.strokeJoin ?? 'miter';
+    ctx.strokeStyle = n.stroke.color;
+    ctx.stroke();
+  } else if (n.stroke && n.stroke.width > 0) {
     // Strokes sit inside the layer's edge, as in CSS with box-sizing: border-box.
     const w = n.stroke.width;
     const inner: Box = { ...b, x: b.x + w / 2, y: b.y + w / 2, w: Math.max(0, b.w - w), h: Math.max(0, b.h - w), node: { ...n, radius: Math.max(0, (n.radius ?? 0) - w / 2) } };

@@ -3,6 +3,7 @@
 import { Box, DocLike, Layout, hasLayout, sizing, textSizing, DEFAULT_FONT } from './layout';
 import { blurOf, effectsCss, gradientCss, linearLine, shadowsOf, stopsOf } from './effects';
 import type { DNode } from './model';
+import { segsOf, toPathData, transformSegs } from './path';
 
 export interface CodeFile { name: string; content: string }
 
@@ -119,6 +120,13 @@ export function cssFor(doc: DocLike, b: Box, parent: Box | null): Record<string,
     css['align-items'] = { start: 'flex-start', center: 'center', end: 'flex-end' }[n.align ?? 'start'];
     if (b.children.some((c) => c.node.absolute) && css.position !== 'absolute') css.position = 'relative';
   } else if (b.children.length && !css.position) css.position = 'relative';
+  if (n.type === 'vector') {
+    // Drawn by its inline <svg>: its paint and line go on the path (vectorPathCss), not on the box.
+    css.display = n.visible === false ? 'none' : 'block';
+    css.overflow = 'visible';
+    if (n.opacity !== undefined && n.opacity < 1) css.opacity = v('opacity', String(n.opacity));
+    return css;
+  }
   const grad = n.fill?.gradient && !n.vars?.fill ? gradientCss(n.fill.gradient, n.fill.opacity) : null;
   if (n.fill && !isText && n.type !== 'image') css.background = grad ?? v('fill', colorCss(n.fill.color, n.fill.opacity));
   if (isText && grad) { css.background = grad; css['-webkit-background-clip'] = 'text'; css['background-clip'] = 'text'; css.color = 'transparent'; }
@@ -146,6 +154,31 @@ export function cssFor(doc: DocLike, b: Box, parent: Box | null): Record<string,
 
 export const cssBlock = (sel: string, css: Record<string, string>) => `${sel} {\n${Object.entries(css).map(([k, v]) => `  ${k}: ${v};`).join('\n')}\n}`;
 export const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+/** A vector's path paint and line, for the path inside its <svg> (stroke width stays as drawn when the svg is scaled). */
+export function vectorPathCss(doc: DocLike, n: DNode): Record<string, string> {
+  const v = (prop: string, fallback: string) => (n.vars?.[prop] && doc.get(n.vars[prop]) ? `var(${cssVarName(doc, n.vars[prop])})` : fallback);
+  const css: Record<string, string> = {};
+  css.fill = n.fill ? v('fill', n.fill.color) : 'none';
+  if (n.fill && n.fill.opacity !== undefined && n.fill.opacity < 1) css['fill-opacity'] = String(n.fill.opacity);
+  if (n.stroke && n.stroke.width > 0) {
+    css.stroke = v('stroke', n.stroke.color);
+    css['stroke-width'] = px(n.stroke.width);
+    if (n.strokeCap && n.strokeCap !== 'butt') css['stroke-linecap'] = n.strokeCap;
+    if (n.strokeJoin && n.strokeJoin !== 'miter') css['stroke-linejoin'] = n.strokeJoin;
+    css['vector-effect'] = 'non-scaling-stroke';
+  }
+  return css;
+}
+
+/** A vector as inline SVG: its path in its own coordinates, stretched to the box as on the canvas. */
+export function vectorSvg(n: DNode, cls: string, jsx = false): string {
+  const vw = +(n.vw || n.w || 1), vh = +(n.vh || n.h || 1);
+  const d = esc(n.path ?? '');
+  const rule = n.fillRule === 'evenodd' ? (jsx ? ' fillRule="evenodd"' : ' fill-rule="evenodd"') : '';
+  const c = jsx ? 'className' : 'class';
+  return `<svg ${c}="${cls}" viewBox="0 0 ${r(vw)} ${r(vh)}" ${jsx ? 'preserveAspectRatio' : 'preserveaspectratio'}="none" aria-hidden="true" focusable="false"><path ${c}="${cls}-p" d="${d}"${rule}${jsx ? ' />' : '></path>'}</svg>`;
+}
 
 function modeAttrs(doc: DocLike, n: DNode): [string, string][] {
   return Object.entries(n.modes ?? {}).map(([cid, mid]) => {
@@ -178,6 +211,7 @@ export function toHtml(doc: DocLike, root: Box, origin = location.origin): CodeF
     const attrs = [`class="${cls}"`, ...modeAttrs(doc, b.node).map(([k, v]) => `${k}="${v}"`)].join(' ');
     if (b.node.type === 'text') return `${pad}<p ${attrs}>${esc(b.node.text ?? '')}</p>`;
     if (b.node.type === 'image') return `${pad}<img ${attrs} src="${origin}/api/assets/${b.node.assetId}" alt="${esc(b.node.name ?? '')}">`;
+    if (b.node.type === 'vector') { rules.push(cssBlock(`.${cls}-p`, vectorPathCss(doc, b.node))); return `${pad}${vectorSvg(b.node, cls)}`; }
     if (!b.children.length) return `${pad}<div ${attrs}></div>`;
     return `${pad}<div ${attrs}>\n${b.children.map((c) => el(c, b, depth + 1)).join('\n')}\n${pad}</div>`;
   };
@@ -242,6 +276,7 @@ export function toReact(doc: DocLike, L: Layout, root: Box, origin = location.or
       return `${pad}<p ${className}${modeA}>${prop ? `{${prop}}` : `{${JSON.stringify(n.text ?? '')}}`}</p>`;
     }
     if (n.type === 'image') return `${pad}<img ${className}${modeA} src="${origin}/api/assets/${n.assetId}" alt=${JSON.stringify(n.name ?? '')} />`;
+    if (n.type === 'vector') { rules.push(cssBlock(`.${cls}-p`, vectorPathCss(doc, n))); return `${pad}${vectorSvg(n, cls, true)}`; }
     if (!b.children.length) return `${pad}<div ${className}${modeA} />`;
     return `${pad}<div ${className}${modeA}>\n${b.children.map((c) => jsx(c, b, depth + 1, inComp)).join('\n')}\n${pad}</div>`;
   };
@@ -297,6 +332,14 @@ export function toSvg(root: Box, images: Record<string, string> = {}): string {
     if (n.type === 'text') {
       const fill = paint('#000').slice(6, -1);
       for (const l of b.lines ?? []) parts.push(`<text x="${r(l.x)}" y="${r(l.y + (b.lineHeight ?? 20) / 2)}" dominant-baseline="central" font-family="${esc(n.fontFamily || 'system-ui, sans-serif')}" font-size="${n.fontSize ?? 16}" font-weight="${n.fontWeight ?? 400}"${n.italic ? ' font-style="italic"' : ''}${n.letterSpacing ? ` letter-spacing="${n.letterSpacing}"` : ''} fill="${fill}"${n.fill?.opacity !== undefined ? ` fill-opacity="${n.fill.opacity}"` : ''} xml:space="preserve">${esc(l.text)}</text>`);
+      return `<g${op}>${parts.join('')}</g>`;
+    }
+    if (n.type === 'vector') {
+      const vw = n.vw || b.w || 1, vh = n.vh || b.h || 1;
+      const d = toPathData(transformSegs(segsOf(n.path), [b.w / vw, 0, 0, b.h / vh, b.x, b.y]));
+      const rule = n.fillRule === 'evenodd' ? ' fill-rule="evenodd"' : '';
+      const line = n.stroke && n.stroke.width > 0 ? ` stroke="${n.stroke.color}" stroke-width="${n.stroke.width}"${n.strokeCap && n.strokeCap !== 'butt' ? ` stroke-linecap="${n.strokeCap}"` : ''}${n.strokeJoin && n.strokeJoin !== 'miter' ? ` stroke-linejoin="${n.strokeJoin}"` : ''}` : '';
+      parts.push(`<path d="${d}"${rule} ${n.fill ? paint('#000') : 'fill="none"'}${n.fill?.opacity !== undefined && n.fill.opacity < 1 ? ` fill-opacity="${n.fill.opacity}"` : ''}${line}/>`);
       return `<g${op}>${parts.join('')}</g>`;
     }
     if (n.fill) parts.push(shape(b, `${paint('#000')}${n.fill.opacity !== undefined && n.fill.opacity < 1 ? ` fill-opacity="${n.fill.opacity}"` : ''}`));

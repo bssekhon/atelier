@@ -1,7 +1,7 @@
 // The published library: what programs (Keystone CMS over MCP) read. Each component becomes HTML with content slots plus
 // CSS, and the file's variables become design tokens. Built from the same layout and CSS as Code export.
 import { Box, DocLike, hasLayout, sizing } from './layout';
-import { cssBlock, cssFor, cssVarName, esc, Names, slug, tokens } from './export';
+import { cssBlock, cssFor, cssVarName, esc, Names, slug, tokens, vectorPathCss, vectorSvg } from './export';
 import type { DNode } from './model';
 
 export type FieldType = 'text' | 'multiline' | 'image' | 'link' | 'list';
@@ -120,6 +120,13 @@ export function buildComponent(doc: DocLike, root: Box): LibraryComponent {
       // An image link: the link takes the layer's place and the picture fills it.
       if (!dry) rules.push(cssBlock(`.${cls}-img`, { display: 'block', width: '100%', height: '100%', 'object-fit': css['object-fit'] ?? 'cover', 'border-radius': 'inherit' }));
       return `${pad}<a ${attrs.join(' ')}><img class="${cls}-img" src="${src}" alt="${alt}"></a>`;
+    }
+    if (n.type === 'vector') {
+      // Inline SVG: its path paint follows the file's variables through CSS, like the other layers.
+      if (!dry) rules.push(cssBlock(`.${cls}-p`, vectorPathCss(doc, n)));
+      if (!dry && link) rules.push(cssBlock(`.${cls}-svg`, { display: 'block', width: '100%', height: '100%', overflow: 'visible' }));
+      const svg = vectorSvg(n, cls);
+      return link ? `${pad}<a ${attrs.join(' ')}>${svg.replace(` class="${cls}"`, ` class="${cls}-svg"`)}</a>` : `${pad}${svg}`;
     }
     const shown = b.children.filter((c) => c.node.visible !== false);
     // A slot: authors place components here; what's drawn inside is only a preview.

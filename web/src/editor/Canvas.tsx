@@ -8,6 +8,7 @@ import { CommentLayer } from './Comments';
 import { CanvasScrollbars } from './Scrollbars';
 import { between } from '../doc/fractional';
 import type { Op } from '../doc/model';
+import { endPathEdit, importSvg, movePoint, penDown, penDrag, penFinish, penUp, pointAt, startPathEdit, togglePoint } from './vectors';
 
 type Handle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
@@ -19,7 +20,9 @@ type Drag =
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number; base: string[] }
   | { kind: 'move'; x0: number; y0: number; items: { id: string; nx: number; ny: number; inLayout: boolean }[]; bbox: Rect; snap: Snap; moved: boolean; guides: { x?: number; y?: number }[]; target: Box | null; insert: { parent: string; index: number; line: Rect } | null; parentId: string }
   | { kind: 'resize'; id: string; handle: Handle; b0: Rect; n0: { x: number; y: number }; inLayout: boolean; text: boolean; moved: boolean }
-  | { kind: 'create'; id: string; x0: number; y0: number; text: boolean; moved: boolean; parentOrigin: { x: number; y: number } };
+  | { kind: 'create'; id: string; x0: number; y0: number; text: boolean; moved: boolean; parentOrigin: { x: number; y: number } }
+  | { kind: 'pen' }
+  | { kind: 'points' };
 
 export function Canvas({ ctl }: { ctl: EditorCtl }) {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -117,6 +120,27 @@ export function Canvas({ ctl }: { ctl: EditorCtl }) {
       ctl.emit();
       return;
     }
+    if (ctl.tool === 'pen' && ctl.canEdit) {
+      penDown(ctl, p, 8);
+      drag.current = { kind: 'pen' };
+      ctl.redraw();
+      return;
+    }
+    if (ctl.pathEdit) {
+      // Editing points: a point or handle moves; a click elsewhere on the vector keeps editing; anywhere else stops.
+      const hit = pointAt(ctl, p.sx, p.sy);
+      if (hit) {
+        ctl.pathEdit.sel = { s: hit.s, i: hit.i };
+        ctl.pathEdit.drag = { ...hit, moved: false };
+        ctl.store.begin();
+        drag.current = { kind: 'points' };
+        ctl.redraw();
+        return;
+      }
+      const vb = ctl.box(ctl.pathEdit.id);
+      if (vb && p.x >= vb.x - 4 && p.x <= vb.x + vb.w + 4 && p.y >= vb.y - 4 && p.y <= vb.y + vb.h + 4) { ctl.pathEdit.sel = null; ctl.redraw(); return; }
+      endPathEdit(ctl);
+    }
     if (ctl.tool !== 'select' && ctl.canEdit) {
       const type = ctl.tool === 'frame' ? 'frame' : ctl.tool === 'rect' ? 'rect' : ctl.tool === 'ellipse' ? 'ellipse' : 'text';
       const parent = ctl.containerAt(p.x, p.y)?.id ?? ctl.pageId;
@@ -170,6 +194,9 @@ export function Canvas({ ctl }: { ctl: EditorCtl }) {
     const p = point(e);
     ctl.sync.presence({ cursor: { x: p.x, y: p.y }, page: ctl.pageId });
     const d = drag.current;
+    if (d?.kind === 'pen' || (!d && ctl.tool === 'pen' && ctl.pen)) { penDrag(ctl, p); ctl.redraw(); if (!d) setCursor('crosshair'); return; }
+    if (d?.kind === 'points') { movePoint(ctl, p, e.altKey); return; }
+    if (!d && ctl.pathEdit) { setCursor(pointAt(ctl, p.sx, p.sy) ? 'pointer' : 'default'); return; }
     if (!d) {
       if (ctl.tool === 'select' && !space.current) {
         const h = handleAt(p.sx, p.sy);
@@ -273,6 +300,8 @@ export function Canvas({ ctl }: { ctl: EditorCtl }) {
     if (!d) return;
     const p = point(e);
     if (d.kind === 'pan') { setCursor(space.current || ctl.tool === 'hand' ? 'grab' : 'default'); return; }
+    if (d.kind === 'pen') { penUp(ctl); ctl.redraw(); return; }
+    if (d.kind === 'points') { if (ctl.pathEdit) ctl.pathEdit.drag = null; ctl.store.end(); ctl.redraw(); return; }
     if (d.kind === 'marquee') { ctl.select(ctl.selection); return; }
     if (d.kind === 'create') {
       if (!d.moved) {
@@ -330,7 +359,15 @@ export function Canvas({ ctl }: { ctl: EditorCtl }) {
 
   const dbl = (e: React.MouseEvent) => {
     const p = point(e);
+    if (ctl.tool === 'pen') { penFinish(ctl); return; }
+    if (ctl.pathEdit) {
+      const hit = pointAt(ctl, p.sx, p.sy);
+      if (hit?.part === 'anchor') { ctl.store.begin(); togglePoint(ctl, hit.s, hit.i); ctl.store.end(); }
+      return;
+    }
     const sel = ctl.selection.length === 1 ? ctl.box(ctl.selection[0]) : null;
+    // Double-click a vector (or a rectangle or ellipse, which becomes one) to edit its points.
+    if (sel?.real && ctl.canEdit && (sel.node.type === 'vector') && p.x >= sel.x && p.x <= sel.x + sel.w && p.y >= sel.y && p.y <= sel.y + sel.h) { startPathEdit(ctl, sel.id); return; }
     if (sel?.node.type === 'text' && p.x >= sel.x && p.x <= sel.x + sel.w && p.y >= sel.y && p.y <= sel.y + sel.h) {
       if (ctl.canEdit) { ctl.editingText = sel.id; ctl.emit(); ctl.redraw(); }
       return;
@@ -356,7 +393,10 @@ export function Canvas({ ctl }: { ctl: EditorCtl }) {
         const p = point(e);
         const comp = e.dataTransfer.getData('application/x-atelier-component');
         if (comp) { ctl.createInstance(comp, p); return; }
-        for (const f of Array.from(e.dataTransfer.files)) if (f.type.startsWith('image/')) void ctl.addImage(f, p);
+        for (const f of Array.from(e.dataTransfer.files)) {
+          if (f.type === 'image/svg+xml' || f.name.toLowerCase().endsWith('.svg')) void f.text().then((t) => importSvg(ctl, t, p, f.name.replace(/\.svg$/i, '')));
+          else if (f.type.startsWith('image/')) void ctl.addImage(f, p);
+        }
       }}>
       <canvas ref={ref} className="canvas" style={{ cursor }} tabIndex={0} aria-label="Design canvas"
         onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onDoubleClick={dbl}
@@ -417,13 +457,16 @@ function overlays(ctx: CanvasRenderingContext2D, ctl: EditorCtl, top: Box[], d: 
       ctx.restore();
     }
   }
+  // The pen's path so far, and the point being edited.
+  if (ctl.pen) drawPen(ctx, ctl);
+  if (ctl.pathEdit) drawPoints(ctx, ctl);
   // Hover and selection.
   const hov = ctl.hover && !ctl.selection.includes(ctl.hover) ? ctl.box(ctl.hover) : null;
   if (hov && !d) outline(hov, hov.node.type === 'component' || hov.node.type === 'instance' ? PURPLE : BLUE, 1.5);
   const sel = ctl.selectedBoxes();
   for (const b of sel) outline(b, isCompish(b) ? PURPLE : BLUE, 1.5);
   if (sel.length > 1) outline(bounds(sel)!, BLUE, 1);
-  if (sel.length === 1 && !ctl.editingText && d?.kind !== 'move') {
+  if (sel.length === 1 && !ctl.editingText && d?.kind !== 'move' && !ctl.pathEdit) {
     const b = sel[0];
     if (b.real && ctl.canEdit) {
       for (const h of HANDLES) {
@@ -466,6 +509,61 @@ function overlays(ctx: CanvasRenderingContext2D, ctl: EditorCtl, top: Box[], d: 
     }
     for (const id of d.items.map((i) => i.id)) { const b = ctl.box(id); if (b) outline(b, BLUE, 1.5); }
   }
+}
+
+function drawPen(ctx: CanvasRenderingContext2D, ctl: EditorCtl) {
+  const pen = ctl.pen!;
+  const s = (p: { x: number; y: number }) => ctl.toScreen(p.x, p.y);
+  const a = pen.anchors;
+  ctx.save();
+  ctx.strokeStyle = BLUE; ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  const p0 = s(a[0]);
+  ctx.moveTo(p0.x, p0.y);
+  for (let i = 1; i < a.length; i++) {
+    const prev = a[i - 1], cur = a[i];
+    const c1 = s(prev.out ?? prev), c2 = s(cur.in ?? cur), q = s(cur);
+    ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, q.x, q.y);
+  }
+  if (pen.hover && !pen.dragging) { const last = a[a.length - 1]; const c1 = s(last.out ?? last), q = s(pen.hover); ctx.quadraticCurveTo(c1.x, c1.y, q.x, q.y); }
+  ctx.stroke();
+  const last = a[a.length - 1];
+  for (const h of [last.in, last.out]) if (h) { const q = s(h), o = s(last); ctx.beginPath(); ctx.moveTo(o.x, o.y); ctx.lineTo(q.x, q.y); ctx.stroke(); ctx.beginPath(); ctx.arc(q.x, q.y, 3.5, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill(); ctx.stroke(); }
+  a.forEach((p, i) => { const q = s(p); ctx.fillStyle = i === 0 && a.length > 1 ? BLUE : '#fff'; ctx.fillRect(q.x - 3.5, q.y - 3.5, 7, 7); ctx.strokeRect(q.x - 3.5, q.y - 3.5, 7, 7); });
+  ctx.restore();
+}
+
+function drawPoints(ctx: CanvasRenderingContext2D, ctl: EditorCtl) {
+  const e = ctl.pathEdit!;
+  const s = (p: { x: number; y: number }) => ctl.toScreen(p.x, p.y);
+  ctx.save();
+  ctx.strokeStyle = BLUE; ctx.lineWidth = 1;
+  for (const sub of e.subs) {
+    if (!sub.anchors.length) continue;
+    ctx.beginPath();
+    const a = sub.anchors, p0 = s(a[0]);
+    ctx.moveTo(p0.x, p0.y);
+    const n = a.length + (sub.closed ? 1 : 0);
+    for (let i = 1; i < n; i++) {
+      const prev = a[i - 1], cur = a[i % a.length];
+      const c1 = s(prev.out ?? prev), c2 = s(cur.in ?? cur), q = s(cur);
+      ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, q.x, q.y);
+    }
+    ctx.stroke();
+  }
+  e.subs.forEach((sub, si) => sub.anchors.forEach((a, i) => {
+    const chosen = e.sel?.s === si && e.sel.i === i;
+    const q = s(a);
+    if (chosen) for (const h of [a.in, a.out]) if (h) {
+      const hq = s(h);
+      ctx.beginPath(); ctx.moveTo(q.x, q.y); ctx.lineTo(hq.x, hq.y); ctx.stroke();
+      ctx.beginPath(); ctx.arc(hq.x, hq.y, 3.5, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill(); ctx.stroke();
+    }
+    ctx.fillStyle = chosen ? BLUE : '#fff';
+    ctx.fillRect(q.x - 3.5, q.y - 3.5, 7, 7);
+    ctx.strokeRect(q.x - 3.5, q.y - 3.5, 7, 7);
+  }));
+  ctx.restore();
 }
 
 function handlePos(ctl: EditorCtl, b: Rect, h: Handle) {

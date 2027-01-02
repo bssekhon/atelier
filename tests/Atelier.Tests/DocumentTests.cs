@@ -72,6 +72,18 @@ public class DocumentTests
     }
 
     [Fact]
+    public void Vectors_take_path_data_and_nothing_else()
+    {
+        var d = Document.CreateNew("Test");
+        d.Apply(Ops(Create("v1", "vector", "page-1", "V", new { x = 0, y = 0, w = 24, h = 24, vw = 24, vh = 24, path = "M2 12 L9 19 L22 4 Z" })));
+        d.Apply(Ops(new { op = "set", id = "v1", props = new { path = "M0 0 C1.5e1 0 24 9 24 24z" } }));
+        Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "v1", props = new { path = "M0 0 url(#x)" } })));
+        Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "v1", props = new { path = 5 } })));
+        Assert.Throws<DocumentException>(() => d.Apply(Ops(Create("v2", "vector", "page-1", "k", new { path = "<script>" }))));
+        d.Apply(Ops(Create("f1", "frame", "page-1", "X"), Create("v3", "vector", "f1", "V", new { path = "M0 0 L1 1" })));
+    }
+
+    [Fact]
     public void Properties_set_and_clear()
     {
         var d = Document.CreateNew("Test");

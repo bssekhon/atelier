@@ -112,4 +112,17 @@
   HTTP, client "anthropic", forced tool `edit_design`, one retry with the error, never applies anything; `Atelier:Ai:*`).
   Route `POST /api/files/{id}/assistant` (rate limit "ai"), `GET /api/assistant/status`. UI: `editor/Assistant.tsx` (panel over
   the canvas; Apply = `ctl.change(ops)`, so permissions, breakpoints and undo work as for any edit). Tests: `AssistantTests.cs`.
-
+- Vectors: node type `vector` (`path` = SVG path data in its own 0…vw × 0…vh box, stretched to w×h; `fillRule`, `strokeCap`,
+  `strokeJoin`; stroke centred, fill optional). `Document.CheckProps` and `checkPath` in `doc/model.ts` allow only path
+  characters. `doc/path.ts` (parse all commands to M/L/C/Z, transform, bounds, flatten, anchors ↔ segments, `normalize`);
+  `render.ts` traces it; `export.ts` `vectorSvg`/`vectorPathCss` (inline svg + `-p` path class, `vector-effect:
+  non-scaling-stroke`), used by HTML/React/library output; Keystone's `DesignMarkup` allows exactly that svg/path shape, so
+  change both together. Editor: `editor/vectors.ts` (pen, point editing, `convertToVector`, `combine` with `polygon-clipping`,
+  `importSvg`: handlers stripped from the text before parsing, then only shape tags kept, measured in an off-page copy);
+  controller `pen`/`pathEdit`; Canvas draws both overlays; `VectorSection` in `DesignPanel.tsx`. Tests: `doc/path.test.ts`,
+  `DocumentTests.Vectors_take_path_data_and_nothing_else`. Figma import: the file is fetched with `geometry=paths`;
+  `FigmaConverter.VectorGeometry` uses `fillGeometry` (stroke centred) or, for stroke-only layers, `strokeGeometry` filled
+  with the stroke colour (`_outlined`, also used for instance overrides); `FigmaPaths.Normalize` moves outlines to their box
+  (measured on curve extrema). Rotated/masked layers and non-solid or several paints stay pictures. Test:
+  `FigmaTests.Vector_layers_become_editable_vectors_from_their_outlines`. Not yet: the website import still turns SVG icons
+  into pictures.

@@ -7,13 +7,13 @@ namespace Atelier.Core;
 /// <summary>Layer and structure types. Every node has id, type, parent and key (its place among its siblings).</summary>
 public static class NodeTypes
 {
-    public const string Root = "root", Page = "page", Frame = "frame", Rect = "rect", Ellipse = "ellipse", Text = "text", Image = "image",
+    public const string Root = "root", Page = "page", Frame = "frame", Rect = "rect", Ellipse = "ellipse", Vector = "vector", Text = "text", Image = "image",
         Component = "component", Instance = "instance", Collection = "collection", Variable = "variable",
         /// <summary>A site of a multi-site file: its key (siteKey), name, default modes and token overrides. Pages name their site.</summary>
         Site = "site";
 
     /// <summary>Layers that are drawn on a page.</summary>
-    public static readonly HashSet<string> Layers = [Frame, Rect, Ellipse, Text, Image, Component, Instance];
+    public static readonly HashSet<string> Layers = [Frame, Rect, Ellipse, Vector, Text, Image, Component, Instance];
     /// <summary>Layers that can hold other layers.</summary>
     public static readonly HashSet<string> Containers = [Page, Frame, Component];
 
@@ -210,10 +210,14 @@ public sealed partial class Document
             if (k.Length is 0 or > 64) throw new DocumentException("A property name is 1–64 characters.");
             if (!creating && Reserved.Contains(k)) throw new DocumentException($"{k} can't be set (use move).");
             if (v != null && v.ToJsonString().Length > MaxPropBytes) throw new DocumentException($"{k} is too big.");
+            // A vector's outline: SVG path data only (drawn by the editor and put into published markup as is).
+            if (k == "path" && v != null && (v is not JsonValue pv || !pv.TryGetValue<string>(out var d) || !PathPattern().IsMatch(d)))
+                throw new DocumentException("A vector's path is SVG path data (commands, numbers, spaces and commas).");
         }
     }
 
     [GeneratedRegex("^[A-Za-z0-9:_-]{1,64}$")] private static partial Regex IdPattern();
+    [GeneratedRegex(@"^[MmLlHhVvCcSsQqTtAaZz0-9eE.,+\-\s]*$")] public static partial Regex PathPattern();
     [GeneratedRegex("^[0-9A-Za-z]{1,200}$")] private static partial Regex KeyPattern();
 
     private static string Id(JsonNode? v) =>

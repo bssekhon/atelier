@@ -9,6 +9,7 @@ import { DesignPanel } from './DesignPanel';
 import { PrototypePanel } from './PrototypePanel';
 import { ChecksPanel } from './Checks';
 import { AssistantPanel } from './Assistant';
+import { deletePoint, endPathEdit, importSvg, penFinish, startPathEdit } from './vectors';
 import { CommentsPanel, openCount } from './Comments';
 import { LibrariesDialog, LibraryBanner } from './Libraries';
 import { CodePanel } from './CodePanel';
@@ -19,7 +20,7 @@ import { Bell } from '../components/Bell';
 import { hasLayout } from '../doc/layout';
 
 const TOOLS: [Tool, string, string, string][] = [
-  ['select', '➤', 'Move', 'V'], ['frame', '#', 'Frame', 'F'], ['rect', '▭', 'Rectangle', 'R'], ['ellipse', '◯', 'Ellipse', 'O'], ['text', 'T', 'Text', 'T'], ['hand', '✋', 'Hand', 'H'], ['comment', '💬', 'Comment', 'C'],
+  ['select', '➤', 'Move', 'V'], ['frame', '#', 'Frame', 'F'], ['rect', '▭', 'Rectangle', 'R'], ['ellipse', '◯', 'Ellipse', 'O'], ['pen', '✒', 'Pen', 'P'], ['text', 'T', 'Text', 'T'], ['hand', '✋', 'Hand', 'H'], ['comment', '💬', 'Comment', 'C'],
 ];
 
 export function EditorPage({ fileId, me }: { fileId: string; me: User }) {
@@ -183,6 +184,12 @@ function useKeyboard(ctl: EditorCtl) {
       if (e.shiftKey && e.code === 'Digit2') { stop(); ctl.zoomToSelection(); return; }
       if (e.shiftKey && e.code === 'Digit0') { stop(); ctl.zoomAt(ctl.viewport.w / 2, ctl.viewport.h / 2, 1); return; }
       if (e.shiftKey && k === 'a') { stop(); ctl.autoLayout(); return; }
+      // The pen and point editing take Enter, Escape and Delete first.
+      if (ctl.pen && (e.key === 'Enter' || e.key === 'Escape')) { stop(); penFinish(ctl); return; }
+      if (ctl.pathEdit) {
+        if (e.key === 'Enter' || e.key === 'Escape') { stop(); endPathEdit(ctl); return; }
+        if (e.key === 'Delete' || e.key === 'Backspace') { stop(); deletePoint(ctl); return; }
+      }
       if (e.key === 'Delete' || e.key === 'Backspace') { stop(); ctl.deleteSelection(); return; }
       if (e.key === 'Escape') {
         stop();
@@ -194,6 +201,7 @@ function useKeyboard(ctl: EditorCtl) {
       if (e.key === 'Enter') {
         stop();
         const b = ctl.selectedBoxes()[0];
+        if (b?.node.type === 'vector' && ctl.canEdit) { startPathEdit(ctl, b.id); return; }
         if (b?.node.type === 'text' && ctl.canEdit) { ctl.editingText = b.id; ctl.emit(); ctl.redraw(); }
         else if (b?.children.length) ctl.select(b.children.map((c) => c.id));
         return;
@@ -204,7 +212,7 @@ function useKeyboard(ctl: EditorCtl) {
         ctl.nudge(e.key === 'ArrowLeft' ? -d : e.key === 'ArrowRight' ? d : 0, e.key === 'ArrowUp' ? -d : e.key === 'ArrowDown' ? d : 0);
         return;
       }
-      const tool: Record<string, Tool> = { v: 'select', f: 'frame', a: 'frame', r: 'rect', o: 'ellipse', t: 'text', h: 'hand', c: 'comment' };
+      const tool: Record<string, Tool> = { v: 'select', f: 'frame', a: 'frame', r: 'rect', o: 'ellipse', p: 'pen', t: 'text', h: 'hand', c: 'comment' };
       if (tool[k] && !e.altKey && !e.shiftKey && (ctl.canEdit || tool[k] === 'select' || tool[k] === 'hand' || tool[k] === 'comment')) { stop(); ctl.setTool(tool[k]); }
     };
     window.addEventListener('keydown', kd);
@@ -231,7 +239,10 @@ function useClipboard(ctl: EditorCtl) {
       e.preventDefault();
       const files = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'));
       if (files.length) { files.forEach((f) => void ctl.addImage(f)); return; }
-      void ctl.paste(e.clipboardData?.getData('text/plain') ?? '');
+      const text = e.clipboardData?.getData('text/plain') ?? '';
+      // SVG markup (copied from another app or a code editor) becomes vector layers in the middle of the view.
+      if (/^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(text) && ctl.canEdit) { importSvg(ctl, text, ctl.toWorld(ctl.viewport.w / 2 - 50, ctl.viewport.h / 2 - 50)); return; }
+      void ctl.paste(text);
     };
     document.addEventListener('copy', copy);
     document.addEventListener('cut', copy);

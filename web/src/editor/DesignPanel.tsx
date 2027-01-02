@@ -1,3 +1,4 @@
+import { BOOLEAN_LABELS, BooleanOp, combine, convertToVector, isShape, startPathEdit } from './vectors';
 import { useState } from 'react';
 import type { Box } from '../doc/layout';
 import { hasLayout, textSizing } from '../doc/layout';
@@ -125,7 +126,7 @@ export function DesignPanel({ ctl }: { ctl: EditorCtl }) {
       <Section title="Layer">
         <div className="row">
           <NumberField label="Op" title="Opacity (%)" value={pct(val('opacity'))} min={0} max={100} suffix="%" onChange={(v) => set({ opacity: v >= 100 ? null : v / 100 })} />
-          {!texts.length && sel.every((b) => b.node.type !== 'ellipse') && <>
+          {!texts.length && sel.every((b) => b.node.type !== 'ellipse' && b.node.type !== 'vector') && <>
             <NumberField label="Rad" title="Corner radius" value={common(nodes.map((n) => n.radius ?? 0))} min={0} onChange={(v) => set({ radius: v || null })} />
             <VarButton ctl={ctl} kind="number" bound={common(nodes.map((n) => n.vars?.radius))} onBind={(id) => bindVar(ctl, sel, 'radius', id)} />
           </>}
@@ -138,6 +139,7 @@ export function DesignPanel({ ctl }: { ctl: EditorCtl }) {
       </Section>
 
       {texts.length === sel.length && <TextSection ctl={ctl} sel={sel} />}
+      <VectorSection ctl={ctl} sel={sel} />
 
       <PaintSection ctl={ctl} sel={sel} prop="fill" title={texts.length === sel.length ? 'Text colour' : 'Fill'} />
       <PaintSection ctl={ctl} sel={sel} prop="stroke" title="Stroke" />
@@ -154,7 +156,7 @@ export function DesignPanel({ ctl }: { ctl: EditorCtl }) {
 }
 
 const pct = (v: Val<number>): Val<number> => (v === MIXED ? MIXED : Math.round((v ?? 1) * 100));
-const typeLabel = (b: Box) => ({ frame: 'Frame', rect: 'Rectangle', ellipse: 'Ellipse', text: 'Text', image: 'Image', component: 'Component', instance: 'Instance' } as Record<string, string>)[b.node.type] ?? b.node.type;
+const typeLabel = (b: Box) => ({ frame: 'Frame', rect: 'Rectangle', ellipse: 'Ellipse', vector: 'Vector', text: 'Text', image: 'Image', component: 'Component', instance: 'Instance' } as Record<string, string>)[b.node.type] ?? b.node.type;
 
 function bindVar(ctl: EditorCtl, sel: Box[], prop: string, id: string | null) {
   ctl.store.begin();
@@ -574,6 +576,38 @@ function ExportSection({ ctl, b }: { ctl: EditorCtl; b: Box }) {
   );
 }
 
+/** Vectors: their lines' ends and joins, how overlapping parts fill, editing points; combining shapes; shapes → vectors. */
+function VectorSection({ ctl, sel }: { ctl: EditorCtl; sel: Box[] }) {
+  const real = sel.filter((b) => b.real);
+  const shapes = real.filter((b) => isShape(b.node));
+  const vectors = sel.filter((b) => b.node.type === 'vector');
+  const convertible = real.filter((b) => b.node.type === 'rect' || b.node.type === 'ellipse');
+  if (!vectors.length && shapes.length < 2 && !convertible.length) return null;
+  const set = (props: Record<string, unknown>) => ctl.setProps(vectors.map((b) => b.id), props);
+  const nodes = vectors.map((b) => b.node);
+  return (
+    <Section title={vectors.length === sel.length ? 'Vector' : 'Shapes'}>
+      {vectors.length === sel.length && <>
+        <div className="row"><span className="label-cell">Ends</span><Seg label="Line ends" value={common(nodes.map((n) => n.strokeCap ?? 'butt'))} options={[['butt', 'Flat', 'Lines stop at their end points'], ['round', 'Round', 'Rounded ends'], ['square', 'Square', 'Squared ends past the end points']]} onChange={(v) => set({ strokeCap: v === 'butt' ? null : v })} /></div>
+        <div className="row"><span className="label-cell">Joins</span><Seg label="Line joins" value={common(nodes.map((n) => n.strokeJoin ?? 'miter'))} options={[['miter', 'Sharp', 'Sharp corners'], ['round', 'Round', 'Rounded corners'], ['bevel', 'Bevel', 'Cut-off corners']]} onChange={(v) => set({ strokeJoin: v === 'miter' ? null : v })} /></div>
+        <div className="row"><span className="label-cell">Holes</span><Seg label="Fill rule" value={common(nodes.map((n) => n.fillRule ?? 'nonzero'))} options={[['nonzero', 'Filled', 'Overlapping parts are filled'], ['evenodd', 'Even-odd', 'Overlapping parts make holes']]} onChange={(v) => set({ fillRule: v === 'nonzero' ? null : v })} /></div>
+        {vectors.length === 1 && vectors[0].real && ctl.canEdit && <button onClick={() => startPathEdit(ctl, vectors[0].id)} title="Move points and handles (Enter); double-click a point to switch corner/curve; Delete removes it">Edit points</button>}
+      </>}
+      {ctl.canEdit && shapes.length >= 2 && (
+        <div className="row bool-ops" role="group" aria-label="Combine shapes">
+          {(Object.keys(BOOLEAN_LABELS) as BooleanOp[]).map((op) => <button key={op} className="small" onClick={() => combine(ctl, op)} title={BOOLEAN_TITLES[op]}>{BOOLEAN_LABELS[op]}</button>)}
+        </div>
+      )}
+      {ctl.canEdit && convertible.length > 0 && <button className="small" onClick={() => convertToVector(ctl, convertible.map((b) => b.id))}>Convert to vector</button>}
+    </Section>
+  );
+}
+
+const BOOLEAN_TITLES: Record<BooleanOp, string> = {
+  union: 'One shape covering all of them', subtract: 'The bottom shape with the ones above cut out',
+  intersect: 'Only where they all overlap', exclude: 'Everywhere except where they overlap',
+};
+
 function PagePanel({ ctl }: { ctl: EditorCtl }) {
   const page = ctl.store.get(ctl.pageId);
   if (!page) return null;
@@ -585,10 +619,11 @@ function PagePanel({ ctl }: { ctl: EditorCtl }) {
       <ModesSection ctl={ctl} ids={[page.id]} nodes={[page]} />
       <Section title="Tips">
         <ul className="tips">
-          <li><kbd>F</kbd> frame, <kbd>R</kbd> rectangle, <kbd>O</kbd> ellipse, <kbd>T</kbd> text, <kbd>H</kbd> or <kbd>Space</kbd> pan</li>
+          <li><kbd>F</kbd> frame, <kbd>R</kbd> rectangle, <kbd>O</kbd> ellipse, <kbd>P</kbd> pen, <kbd>T</kbd> text, <kbd>H</kbd> or <kbd>Space</kbd> pan</li>
           <li><kbd>Shift</kbd>+<kbd>A</kbd> auto layout, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>K</kbd> component, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>G</kbd> frame selection</li>
           <li>Double-click to go into a frame or instance; <kbd>Ctrl</kbd>+click picks the deepest layer</li>
           <li><kbd>Alt</kbd>+drag duplicates; drop images onto the canvas</li>
+          <li>Paste or drop an SVG to get editable vectors; double-click a vector to edit its points</li>
         </ul>
       </Section>
     </div>

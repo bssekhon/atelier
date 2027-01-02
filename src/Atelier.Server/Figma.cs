@@ -47,7 +47,8 @@ public sealed class FigmaApi(HttpClient http, string token, string baseUrl = "ht
         return JsonNode.Parse(await res.Content.ReadAsStreamAsync(ct)) as JsonObject ?? throw new ApiException(502, "Figma sent something that isn't JSON.");
     }
 
-    public Task<JsonObject> FileAsync(string key, CancellationToken ct) => GetAsync($"/v1/files/{key}", ct);
+    // geometry=paths: vector layers come with their outlines, so they become editable vectors rather than pictures.
+    public Task<JsonObject> FileAsync(string key, CancellationToken ct) => GetAsync($"/v1/files/{key}?geometry=paths", ct);
 
     public async Task<JsonObject?> VariablesAsync(string key, CancellationToken ct)
     {

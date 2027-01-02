@@ -279,6 +279,25 @@ Offline (no NuGet): `dotnet build tests\Atelier.Tests -p:AtelierOffline=true --c
 `dotnet tests\Atelier.Tests\bin\Debug\net10.0\Atelier.Tests.dll` (set `ATELIER_TEST_FILTER=WebsiteTests` to run some). The website test that drives
 a real browser runs only where Chrome, Edge or Chromium is installed.
 
+## Vectors
+
+Draw your own shapes and icons, or bring them in:
+
+* **Pen** (P): click to add corner points, click and drag for curves, click the first point to close the shape (it gets a
+  fill), or press Enter, Escape or double-click to leave it open.
+* **Edit points**: double-click a vector (or press Enter, or *Edit points* in the Design panel). Drag points and handles;
+  Alt+drag moves one handle on its own; double-click a point to switch between corner and curve; Delete removes it.
+  Enter or Escape finishes. Rectangles and ellipses can become vectors with *Convert to vector*.
+* **Combine** two or more shapes in the same frame: Union, Subtract (the ones above cut out of the bottom one), Intersect and
+  Exclude. The result takes the bottom shape's place and look. Curves become short straight lines (accurate to 0.2px).
+* **SVG**: paste SVG markup or drop an .svg file onto the canvas to get editable vectors (in a frame when there's more than one
+  shape), with their fills, strokes and line ends. Scripts, event handlers, links and anything that isn't a shape are dropped.
+* Vector settings: line ends and joins, and whether overlapping parts are filled or make holes. Fill and stroke can use
+  variables like any layer. The stroke stays the same width when a vector is resized.
+
+In code, exports and published libraries a vector is inline SVG (`<svg viewBox …><path d …></path></svg>`) with its colours
+in CSS, so the website can restyle it. Keystone accepts exactly that shape.
+
 ## Design assistant
 
 **✦ Assistant** (top bar, for people who can edit) opens a chat over the canvas. Describe a change ("add a testimonials section
@@ -357,8 +376,12 @@ file isn't changed.
   strokes, corner radius, drop and inner shadows, layer and background blur, blend modes, components, **component sets as variant sets** (`Button` with `Type=Primary` becomes `Button / Primary`), instances
   with their text, colour, visibility and image overrides, **variables with their modes** (colours, numbers and text; aliases
   followed) and the layers bound to them, and click-to-navigate prototype links.
-* **As pictures:** what Atelier can't draw (vectors and icons, rotated or masked layers, angular and diamond gradients on
-  shapes) is rendered by Figma and comes across as a fixed image (not a content field). Angular and diamond gradients on frames
+* **Vectors and icons** (paths, boolean groups, stars, polygons, lines, arcs) come across as **editable vectors** with their
+  fill, stroke, line ends and joins, and colour variables; a recoloured icon in an instance is an override. A boolean group
+  becomes its result (one shape). A stroke-only line or path becomes its stroke's outline, filled with the stroke colour.
+* **As pictures:** what Atelier can't draw exactly (rotated or masked layers, vectors with gradient, image or several fills,
+  a fill with an inside or outside stroke, angular and diamond gradients on shapes) is rendered by Figma and comes across as
+  a fixed image (not a content field). Angular and diamond gradients on frames
   become radial; linear burn and linear dodge blend modes and wrapping auto layout are simplified. Instances of components from other Figma files become plain layers.
 * **It's a draft:** importing approves nothing. Ask for a review as usual.
 * **Linked to Figma:** the file header has **Figma ↗** (the source file) and each imported layer has **Open in Figma ↗** in the

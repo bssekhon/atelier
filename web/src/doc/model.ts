@@ -1,5 +1,5 @@
 // The document model: a flat map of nodes, each with a parent and a fractional key. The same rules as the server's Document.
-export type NodeType = 'root' | 'page' | 'frame' | 'rect' | 'ellipse' | 'text' | 'image' | 'component' | 'instance' | 'collection' | 'variable' | 'site';
+export type NodeType = 'root' | 'page' | 'frame' | 'rect' | 'ellipse' | 'vector' | 'text' | 'image' | 'component' | 'instance' | 'collection' | 'variable' | 'site';
 export type Sizing = 'fixed' | 'hug' | 'fill';
 export type Transition = 'instant' | 'dissolve' | 'slide-left' | 'slide-right' | 'slide-up' | 'slide-down';
 
@@ -35,6 +35,8 @@ export interface DNode {
   textAlign?: 'left' | 'center' | 'right'; textSize?: 'auto-width' | 'auto-height' | 'fixed';
   // image
   assetId?: string; fit?: 'fill' | 'fit';
+  // vector: SVG path data in its own coordinates (0…vw × 0…vh), drawn stretched to w × h; how its lines end and join
+  path?: string; vw?: number; vh?: number; fillRule?: 'nonzero' | 'evenodd'; strokeCap?: 'butt' | 'round' | 'square'; strokeJoin?: 'miter' | 'round' | 'bevel';
   // components
   componentId?: string; overrides?: Record<string, Record<string, unknown>>; description?: string;
   // variables: bindings (property → variable id) on layers; chosen modes (collection id → mode id) on pages and containers
@@ -63,7 +65,7 @@ export type Op =
   | { op: 'delete'; id: string };
 
 export const ROOT = 'root';
-export const LAYERS = new Set<NodeType>(['frame', 'rect', 'ellipse', 'text', 'image', 'component', 'instance']);
+export const LAYERS = new Set<NodeType>(['frame', 'rect', 'ellipse', 'vector', 'text', 'image', 'component', 'instance']);
 export const CONTAINERS = new Set<NodeType>(['page', 'frame', 'component']);
 const RESERVED = new Set(['id', 'type', 'parent', 'key']);
 const ID = /^[A-Za-z0-9:_-]{1,64}$/;
@@ -110,6 +112,7 @@ export function applyOps(nodes: Map<string, DNode>, ops: Op[]): { undo: () => vo
           if (!KEY.test(n.key ?? '')) throw new DocError('A key is letters and digits.');
           if (!canContain(parent.type, n.type)) throw new DocError(`A ${n.type} can't go in a ${parent.type}.`);
           if (n.type === 'instance') checkInstance(nodes, n.componentId, parent.id);
+          checkPath(n.path);
           const clean: DNode = { ...n };
           for (const k of Object.keys(clean)) if (clean[k] === null) delete clean[k];
           put(clean);
@@ -123,6 +126,7 @@ export function applyOps(nodes: Map<string, DNode>, ops: Op[]): { undo: () => vo
           const next: DNode = { ...n };
           for (const [k, v] of Object.entries(op.props)) {
             if (RESERVED.has(k)) throw new DocError(`${k} can't be set (use move).`);
+            if (k === 'path') checkPath(v);
             if (v === null || v === undefined) delete next[k]; else next[k] = v;
           }
           if (n.type === 'instance' && next.componentId !== n.componentId) checkInstance(nodes, next.componentId, n.parent!);
@@ -178,6 +182,11 @@ export function applyOps(nodes: Map<string, DNode>, ops: Op[]): { undo: () => vo
     throw e;
   }
   return { undo: rollback, structural };
+}
+
+/** A vector's path is SVG path data (as the server checks). */
+function checkPath(v: unknown) {
+  if (v !== undefined && v !== null && (typeof v !== 'string' || !/^[MmLlHhVvCcSsQqTtAaZz0-9eE.,+\-\s]*$/.test(v))) throw new DocError("A vector's path is SVG path data.");
 }
 
 function checkInstance(nodes: Map<string, DNode>, componentId: string | undefined, parentId: string) {

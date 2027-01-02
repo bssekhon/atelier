@@ -4,7 +4,7 @@ import { nBetween } from '../doc/fractional';
 import { canContain, SHARED } from '../doc/model';
 import type { EditorCtl } from './controller';
 
-const ICON: Record<string, string> = { frame: '#', rect: '▭', ellipse: '◯', text: 'T', image: '🖼', component: '❖', instance: '◇', page: '▤' };
+const ICON: Record<string, string> = { frame: '#', rect: '▭', ellipse: '◯', vector: '✒', text: 'T', image: '🖼', component: '❖', instance: '◇', page: '▤' };
 
 export function LeftPanel({ ctl }: { ctl: EditorCtl }) {
   const [tab, setTab] = useState<'layers' | 'assets'>('layers');

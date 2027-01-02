@@ -28,7 +28,7 @@ public static partial class FigmaLinks
 
 /// <summary>
 /// What a Figma file becomes: Atelier nodes (parents before children, instances last so their components exist), and the
-/// pictures to fetch: layers Figma renders for us (vectors, rotated or masked layers, gradients) and image fills.
+/// pictures to fetch: layers Figma renders for us (rotated or masked layers, vectors it can't draw exactly, gradients) and image fills.
 /// </summary>
 public sealed class FigmaConversion
 {
@@ -50,8 +50,9 @@ public sealed class FigmaConversion
 /// Atelier nodes. Every node keeps its Figma id (figmaId) and gets a stable Atelier id from it, so importing again updates
 /// the same nodes. Pages, frames, groups and sections, auto layout, rectangles and ellipses, text, image fills, components,
 /// component sets (as variant sets), instances (with text, colour, visibility and image overrides), variables with modes and
-/// their bindings, and click-to-navigate prototype links come across; what Atelier can't draw is rendered by Figma as a
-/// picture (a fixed image).
+/// their bindings, and click-to-navigate prototype links come across. Vector layers (paths, boolean groups, stars, polygons,
+/// lines, arcs) become editable vectors from the outlines Figma sends with geometry=paths; what Atelier can't draw (rotated or
+/// masked layers, several or non-solid paints on a vector) is rendered by Figma as a picture (a fixed image).
 /// </summary>
 public sealed class FigmaConverter
 {
@@ -68,6 +69,7 @@ public sealed class FigmaConverter
     private readonly Dictionary<string, string> _modeIds = [];
     private readonly Dictionary<string, string> _lastKey = [];
     private readonly List<(JsonObject F, string Parent, double Px, double Py)> _instances = [];
+    private readonly HashSet<string> _outlined = [];                // Figma ids of vectors drawn from their stroke outline
     private readonly HashSet<string> _warned = [];
 
     public static string Id(string figmaId)
@@ -226,6 +228,25 @@ public sealed class FigmaConverter
         if (type is "COMPONENT" or "COMPONENT_SET") render = false;   // components stay editable (instances refer to them)
 
         var node = new JsonObject { ["id"] = id, ["parent"] = parent, ["key"] = NextKey(parent), ["name"] = Str(f["name"]) ?? type.ToLowerInvariant(), ["figmaId"] = fid };
+        // Vector-like layers Atelier can draw itself become vectors (their own outline, editable), not pictures.
+        if (render && (VectorTypes.Contains(type) || type == "ELLIPSE") && !Rotated(f) && !HasMask(f) && VectorGeometry(f) is { } geo)
+        {
+            node["type"] = "vector";
+            node["path"] = geo.Path;
+            node["vw"] = Math.Max(geo.W, 0.01);
+            node["vh"] = Math.Max(geo.H, 0.01);
+            node["x"] = R(box.X + geo.X - px);
+            node["y"] = R(box.Y + geo.Y - py);
+            node["w"] = R(Math.Max(geo.W, 0.01));
+            node["h"] = R(Math.Max(geo.H, 0.01));
+            if (geo.EvenOdd) node["fillRule"] = "evenodd";
+            Common(node, f, image: false);
+            VectorLook(node, f, geo.Outline);
+            if (geo.Outline) _outlined.Add(fid);
+            _out.Nodes.Add(node);
+            _visual[fid] = Visual(node);
+            return;
+        }
         if (render)
         {
             var rb = Box(f, "absoluteRenderBounds") ?? box;
@@ -338,7 +359,8 @@ public sealed class FigmaConverter
                         var mine = new JsonObject();
                         var t = Str(c["type"]);
                         if (t == "TEXT") { mine["text"] = Str(c["characters"]) ?? ""; Text(mine, c); }
-                        if (!Rendered.Contains(t ?? "")) Common(mine, c, image: Str(baseProps["type"]) == "image");
+                        if (Str(baseProps["type"]) == "vector") { Common(mine, c, image: false); VectorLook(mine, c, _outlined.Contains(segs[^1])); }
+                        else if (!Rendered.Contains(t ?? "")) Common(mine, c, image: Str(baseProps["type"]) == "image");
                         if (c["visible"]?.GetValue<bool>() == false) mine["visible"] = false; else if (baseProps["visible"]?.GetValue<bool>() == false) mine["visible"] = true;
                         var diff = new JsonObject();
                         foreach (var p in OverrideProps)
@@ -512,6 +534,63 @@ public sealed class FigmaConverter
         }
     }
 
+    private static readonly HashSet<string> VectorTypes = ["VECTOR", "LINE", "STAR", "REGULAR_POLYGON", "BOOLEAN_OPERATION"];
+
+    /// <summary>
+    /// The outline to draw a vector layer with, in its own box: the fill's outline (stroke centred on it, as Atelier draws
+    /// strokes), or for a stroke-only layer the stroke's outline, filled with the stroke colour (exact for open paths, whose
+    /// centre line Figma doesn't send). Null when it can't be drawn exactly (several or non-solid paints, a fill with an inside
+    /// or outside stroke, mixed winding rules, no geometry): the layer stays a picture.
+    /// </summary>
+    internal static (string Path, double X, double Y, double W, double H, bool EvenOdd, bool Outline)? VectorGeometry(JsonObject f)
+    {
+        var fills = Visible(f["fills"]).ToList();
+        var strokes = Visible(f["strokes"]).ToList();
+        if (fills.Count > 1 || strokes.Count > 1 || fills.Concat(strokes).Any(p => Str(p["type"]) != "SOLID")) return null;
+        var hasStroke = strokes.Count == 1 && (Num(f["strokeWeight"]) ?? 0) > 0;
+        var fillGeo = ((f["fillGeometry"] as JsonArray) ?? []).OfType<JsonObject>().ToList();
+        var strokeGeo = ((f["strokeGeometry"] as JsonArray) ?? []).OfType<JsonObject>().ToList();
+        List<JsonObject> use;
+        bool outline;
+        var dashed = f["strokeDashes"] is JsonArray { Count: > 0 };   // a stroke's outline has the dashes; a centred stroke wouldn't
+        if (fills.Count == 1 && fillGeo.Count > 0 && (!hasStroke || (Str(f["strokeAlign"]) ?? "CENTER") == "CENTER" && !dashed)) (use, outline) = (fillGeo, false);
+        else if (fills.Count == 0 && hasStroke && strokeGeo.Count > 0) (use, outline) = (strokeGeo, true);
+        else return null;
+        var rules = use.Select(g => Str(g["windingRule"]) == "EVENODD").Distinct().ToList();
+        if (rules.Count > 1) return null;
+        if (FigmaPaths.Normalize(use.Select(g => Str(g["path"]) ?? "")) is not { } n) return null;
+        return (n.Path, n.X, n.Y, n.W, n.H, rules[0], outline);
+    }
+
+    /// <summary>A vector's look after <see cref="Common"/>: no corner radius (the outline has it), line ends and joins, and a
+    /// stroke-outline vector filled with the stroke colour (and its variable).</summary>
+    private static void VectorLook(JsonObject node, JsonObject f, bool outline)
+    {
+        node.Remove("radius");
+        node.Remove("clip");
+        if (node["vars"] is JsonObject v0) v0.Remove("radius");
+        if (outline)
+        {
+            var st = Visible(f["strokes"]).FirstOrDefault();
+            node.Remove("stroke");
+            node.Remove("fill");
+            if (st != null && Paint(st["color"], Num(st["opacity"]) ?? 1) is { } paint) node["fill"] = paint;
+            if (node["vars"] is JsonObject v)
+            {
+                v.Remove("fill");
+                if (v["stroke"] is { } sv) { v.Remove("stroke"); if (node["fill"] != null) v["fill"] = sv; }
+                if (v.Count == 0) node.Remove("vars");
+            }
+            return;
+        }
+        if (node["vars"] is JsonObject v1 && v1.Count == 0) node.Remove("vars");
+        if (node["stroke"] == null) return;
+        var cap = Str(f["strokeCap"]) switch { "ROUND" => "round", "SQUARE" => "square", _ => null };
+        if (cap != null) node["strokeCap"] = cap;
+        var join = Str(f["strokeJoin"]) switch { "ROUND" => "round", "BEVEL" => "bevel", _ => null };
+        if (join != null) node["strokeJoin"] = join;
+    }
+
     private static JsonObject Visual(JsonObject node)
     {
         var o = new JsonObject();
@@ -663,5 +742,94 @@ public static class FigmaSync
             if (Do(new JsonObject { ["op"] = "delete", ["id"] = id })) deleted++;
         }
         return new FigmaSyncPlan(ops, created, updated, moved, deleted, own, warnings);
+    }
+}
+
+/// <summary>
+/// Figma's vector outlines (absolute M, L, Q, C, Z — plus H and V for safety) joined and moved to their own box, with the box
+/// measured on the curves themselves (not their handles).
+/// </summary>
+public static partial class FigmaPaths
+{
+    [GeneratedRegex(@"[A-Za-z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")]
+    private static partial Regex Token();
+
+    public static (string Path, double X, double Y, double W, double H)? Normalize(IEnumerable<string> paths)
+    {
+        var segs = new List<(char C, double[] P)>();
+        foreach (var d in paths)
+        {
+            var toks = Token().Matches(d).Select(m => m.Value).ToList();
+            char cmd = ' ';
+            double cx = 0, cy = 0;
+            for (var i = 0; i < toks.Count;)
+            {
+                if (char.IsLetter(toks[i][0]) && toks[i] is not ("e" or "E")) { cmd = toks[i][0]; i++; if (cmd is 'Z' or 'z') { segs.Add(('Z', [])); continue; } }
+                int n = cmd switch { 'M' or 'L' => 2, 'H' or 'V' => 1, 'Q' => 4, 'C' => 6, _ => -1 };
+                if (n < 0 || i + n > toks.Count) return null;   // relative or arc commands: Figma doesn't send them
+                var v = new double[n];
+                for (var k = 0; k < n; k++) if (!double.TryParse(toks[i + k], NumberStyles.Float, CultureInfo.InvariantCulture, out v[k])) return null;
+                i += n;
+                switch (cmd)
+                {
+                    case 'H': segs.Add(('L', [v[0], cy])); cx = v[0]; break;
+                    case 'V': segs.Add(('L', [cx, v[0]])); cy = v[0]; break;
+                    default: segs.Add((cmd, v)); cx = v[^2]; cy = v[^1]; break;
+                }
+                if (cmd == 'M') cmd = 'L';   // numbers after a move are lines
+            }
+        }
+        if (segs.Count == 0) return null;
+        double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+        void Add(double x, double y) { minX = Math.Min(minX, x); maxX = Math.Max(maxX, x); minY = Math.Min(minY, y); maxY = Math.Max(maxY, y); }
+        double px = 0, py = 0;
+        foreach (var (c, p) in segs)
+        {
+            if (c == 'Z') continue;
+            if (c == 'Q') { Extrema(px, p[0], p[0], p[2], py, p[1], p[1], p[3], Add, quad: true); }
+            else if (c == 'C') { Extrema(px, p[0], p[2], p[4], py, p[1], p[3], p[5], Add, quad: false); }
+            Add(p[^2], p[^1]);
+            (px, py) = (p[^2], p[^1]);
+        }
+        var sb = new StringBuilder();
+        foreach (var (c, p) in segs)
+        {
+            if (sb.Length > 0) sb.Append(' ');
+            sb.Append(c);
+            for (var k = 0; k < p.Length; k++) sb.Append(k == 0 ? "" : " ").Append(F(p[k] - (k % 2 == 0 ? minX : minY)));
+        }
+        return (sb.ToString(), minX, minY, maxX - minX, maxY - minY);
+    }
+
+    private static string F(double v) => Math.Round(v, 3).ToString("0.###", CultureInfo.InvariantCulture);
+
+    /// <summary>Points where a quadratic or cubic curve turns back in x or y (they widen the box past the end points).</summary>
+    private static void Extrema(double x0, double x1, double x2, double x3, double y0, double y1, double y2, double y3, Action<double, double> add, bool quad)
+    {
+        foreach (var t in Roots(x0, x1, x2, x3, quad).Concat(Roots(y0, y1, y2, y3, quad)))
+            if (t is > 0 and < 1) add(At(x0, x1, x2, x3, t, quad), At(y0, y1, y2, y3, t, quad));
+    }
+
+    private static double At(double a, double b, double c, double d, double t, bool quad) => quad
+        ? (1 - t) * (1 - t) * a + 2 * (1 - t) * t * b + t * t * d
+        : Math.Pow(1 - t, 3) * a + 3 * Math.Pow(1 - t, 2) * t * b + 3 * (1 - t) * t * t * c + t * t * t * d;
+
+    private static IEnumerable<double> Roots(double a, double b, double c, double d, bool quad)
+    {
+        if (quad)
+        {
+            // derivative 2((b-a) + t(d-2b+a))
+            var den = a - 2 * b + d;
+            if (Math.Abs(den) > 1e-12) yield return (a - b) / den;
+            yield break;
+        }
+        // derivative of a cubic: 3(At² + Bt + C)
+        double A = -a + 3 * b - 3 * c + d, B = 2 * (a - 2 * b + c), C = b - a;
+        if (Math.Abs(A) < 1e-12) { if (Math.Abs(B) > 1e-12) yield return -C / B; yield break; }
+        var disc = B * B - 4 * A * C;
+        if (disc < 0) yield break;
+        var sq = Math.Sqrt(disc);
+        yield return (-B + sq) / (2 * A);
+        yield return (-B - sq) / (2 * A);
     }
 }
