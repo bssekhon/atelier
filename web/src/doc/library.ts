@@ -3,6 +3,7 @@
 import { Box, DocLike, hasLayout, sizing } from './layout';
 import { cssBlock, cssFor, cssVarName, esc, isMaskBox, Names, slug, textMarkup, tokens, vectorPathCss, vectorSvg } from './export';
 import { runsOf, segments } from './runs';
+import { motionAttr, type LayerMotion } from './motion';
 import type { DNode } from './model';
 
 export type FieldType = 'text' | 'multiline' | 'rich' | 'image' | 'link' | 'list';
@@ -107,6 +108,9 @@ export function buildComponent(doc: DocLike, root: Box): LibraryComponent {
     if (!dry) rules.push(cssBlock(`.${cls}`, css));
     const pad = '  '.repeat(depth);
     const attrs = [`class="${cls}"`, ...modeAttrs(doc, n)];
+    // Motion: names and numbers the page's runtime plays (Keystone checks the same grammar).
+    const motion = motionAttr(n.motion as LayerMotion | undefined);
+    if (motion) attrs.push(`data-motion="${motion}"`);
     if (link) attrs.push(`href="{{href:${field(n, 'link', '', ' URL')}}}"`);
     const tag = link ? 'a' : n.type === 'text' ? 'p' : 'div';
     if (n.type === 'text') {
@@ -137,7 +141,7 @@ export function buildComponent(doc: DocLike, root: Box): LibraryComponent {
       if (!dry) rules.push(cssBlock(`.${cls}-p`, vectorPathCss(doc, n)));
       if (!dry && link) rules.push(cssBlock(`.${cls}-svg`, { display: 'block', width: '100%', height: '100%', overflow: 'visible' }));
       const svg = vectorSvg(n, cls);
-      return link ? `${pad}<a ${attrs.join(' ')}>${svg.replace(` class="${cls}"`, ` class="${cls}-svg"`)}</a>` : `${pad}${svg}`;
+      return link ? `${pad}<a ${attrs.join(' ')}>${svg.replace(` class="${cls}"`, ` class="${cls}-svg"`)}</a>` : `${pad}${motion ? svg.replace('<svg ', `<svg data-motion="${motion}" `) : svg}`;
     }
     const shown = b.children.filter((c) => c.node.visible !== false);
     // A slot: authors place components here; what's drawn inside is only a preview.

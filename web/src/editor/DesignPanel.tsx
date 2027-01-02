@@ -13,6 +13,7 @@ import { figmaNodeUrl } from './Figma';
 import type { EditorCtl } from './controller';
 import { brandFamilies, familyValue } from '../doc/fonts';
 import { ColorField, common, MIXED, NumberField, Section, Seg, Select, Val, VarButton } from './controls';
+import { APPEAR_PRESETS, type Appear, type AppearOn, type Ease, type Gesture, type LayerMotion } from '../doc/motion';
 
 const FONTS: [string, string][] = [
   ['', 'System UI'], ['Arial, Helvetica, sans-serif', 'Arial'], ['"Helvetica Neue", Helvetica, Arial, sans-serif', 'Helvetica'],
@@ -149,6 +150,7 @@ export function DesignPanel({ ctl }: { ctl: EditorCtl }) {
       <PaintSection ctl={ctl} sel={sel} prop="fill" title={texts.length === sel.length ? 'Text colour' : 'Fill'} />
       <PaintSection ctl={ctl} sel={sel} prop="stroke" title="Stroke" />
       <EffectsSection ctl={ctl} sel={sel} />
+      <MotionSection ctl={ctl} sel={sel} />
       {sel.every((b) => b.node.type === 'image') && (
         <Section title="Image">
           <Seg label="Image fit" value={common(nodes.map((n) => n.fit ?? 'fill'))} options={[['fill', 'Fill', 'Fill the layer (crop)'], ['fit', 'Fit', 'Fit inside the layer']]} onChange={(v) => set({ fit: v === 'fill' ? null : v })} />
@@ -339,6 +341,76 @@ const alphaPct = (c: string) => Math.round(parseInt(c.slice(7, 9) || 'ff', 16) /
 const withAlpha = (c: string, pctv: number) => c.slice(0, 7) + (pctv >= 100 ? '' : Math.round(pctv * 2.55).toString(16).padStart(2, '0'));
 
 /** Drop and inner shadows, layer blur and background blur, in order (the first is on top, as in CSS). */
+const EASES: [Ease, string][] = [['out', 'Ease out'], ['inout', 'Ease in and out'], ['in', 'Ease in'], ['linear', 'Linear'], ['spring', 'Spring']];
+const APPEAR_ON: [AppearOn | 'none', string][] = [['none', 'None'], ['load', 'When the page loads'], ['view', 'When scrolled into view'], ['repeat', 'Each time it comes into view']];
+
+/** Motion on the published page: appear (on load or scrolled into view), hover and press. Played in Present and by ▶ here. */
+function MotionSection({ ctl, sel }: { ctl: EditorCtl; sel: Box[] }) {
+  const real = sel.filter((b) => b.node.type !== 'instance' || b.real);
+  if (!real.length) return null;
+  const all = real.map((b) => (b.node.motion ?? null) as LayerMotion | null);
+  const same = all.every((m) => JSON.stringify(m) === JSON.stringify(all[0]));
+  const m: LayerMotion = (same ? all[0] : null) ?? {};
+  const write = (next: LayerMotion) => {
+    const clean = Object.fromEntries(Object.entries(next).filter(([, v]) => v)) as LayerMotion;
+    ctl.setProps(real.map((b) => b.id), { motion: Object.keys(clean).length ? clean : null });
+  };
+  const ap = m.appear;
+  const setAp = (p: Partial<Appear>) => write({ ...m, appear: { ...(ap ?? { on: 'view' }), ...p } as Appear });
+  const setG = (g: 'hover' | 'press', p: Partial<Gesture> | null) => write({ ...m, [g]: p === null ? undefined : { ...(m[g] ?? {}), ...p } });
+  const preset = ap ? APPEAR_PRESETS.find(([, , pose]) => ['opacity', 'x', 'y', 'scale', 'rotate', 'blur'].every((k) => (pose as Record<string, number | undefined>)[k] === (ap as unknown as Record<string, number | undefined>)[k]))?.[0] ?? 'custom' : 'none';
+  const pctOf = (v: number | undefined, d = 1) => Math.round((v ?? d) * 100);
+  const any = !!(m.appear || m.hover || m.press);
+  return (
+    <Section title="Motion" actions={any && <button className="icon" title="Preview the motion on the canvas" aria-label="Preview motion" onClick={() => ctl.previewMotion(real.map((b) => b.id))}>▶</button>}>
+      {!same && <p className="muted small">The selected layers move differently. Changing it gives them all the same.</p>}
+      <div className="row"><span className="label-cell">Appear</span>
+        <Select label="When it appears" value={ap?.on ?? 'none'} options={APPEAR_ON} onChange={(v) => (v === 'none' ? write({ ...m, appear: undefined }) : setAp(ap ? { on: v } : { on: v, opacity: 0, y: 24, duration: 500, ease: 'out' }))} />
+      </div>
+      {ap && (
+        <>
+          <div className="row"><span className="label-cell">Effect</span>
+            <Select label="Appear effect" value={preset} options={[...APPEAR_PRESETS.map(([k, l]) => [k, l] as [string, string]), ['custom', 'Custom']]}
+              onChange={(k) => { const p = APPEAR_PRESETS.find(([id]) => id === k)?.[2]; if (p) write({ ...m, appear: { on: ap.on, duration: ap.duration, delay: ap.delay, ease: ap.ease, ...p } }); }} />
+          </div>
+          <p className="muted small">Starts from:</p>
+          <div className="row">
+            <NumberField label="Op" title="Opacity at the start (%)" value={pctOf(ap.opacity)} min={0} max={100} suffix="%" onChange={(v) => setAp({ opacity: v >= 100 ? undefined : v / 100 })} />
+            <NumberField label="X" title="Moved across at the start (px)" value={ap.x ?? 0} min={-2000} max={2000} onChange={(v) => setAp({ x: v || undefined })} />
+            <NumberField label="Y" title="Moved down at the start (px)" value={ap.y ?? 0} min={-2000} max={2000} onChange={(v) => setAp({ y: v || undefined })} />
+          </div>
+          <div className="row">
+            <NumberField label="Sc" title="Scale at the start (%)" value={pctOf(ap.scale)} min={0} max={400} suffix="%" onChange={(v) => setAp({ scale: v === 100 ? undefined : v / 100 })} />
+            <NumberField label="°" title="Turned at the start (degrees)" value={ap.rotate ?? 0} min={-720} max={720} onChange={(v) => setAp({ rotate: v || undefined })} />
+            <NumberField label="Blur" title="Blurred at the start (px)" value={ap.blur ?? 0} min={0} max={100} onChange={(v) => setAp({ blur: v || undefined })} />
+          </div>
+          <div className="row">
+            <NumberField label="ms" title="Duration (milliseconds)" value={ap.duration ?? 500} min={0} max={10000} step={50} onChange={(v) => setAp({ duration: v })} />
+            <NumberField label="Wait" title="Delay before it starts (milliseconds)" value={ap.delay ?? 0} min={0} max={10000} step={50} onChange={(v) => setAp({ delay: v || undefined })} />
+          </div>
+          <div className="row"><span className="label-cell">Easing</span><Select label="Easing" value={ap.ease ?? 'out'} options={EASES} onChange={(v) => setAp({ ease: v })} /></div>
+        </>
+      )}
+      <label className="check"><input type="checkbox" checked={!!m.hover} onChange={(e) => setG('hover', e.target.checked ? { scale: 1.03, y: -2, duration: 200 } : null)} /> On hover</label>
+      {m.hover && (
+        <div className="row">
+          <NumberField label="Sc" title="Scale on hover (%)" value={pctOf(m.hover.scale)} min={0} max={400} suffix="%" onChange={(v) => setG('hover', { scale: v === 100 ? undefined : v / 100 })} />
+          <NumberField label="Y" title="Moved down on hover (px; negative lifts it)" value={m.hover.y ?? 0} min={-2000} max={2000} onChange={(v) => setG('hover', { y: v || undefined })} />
+          <NumberField label="Op" title="Opacity on hover (%)" value={pctOf(m.hover.opacity)} min={0} max={100} suffix="%" onChange={(v) => setG('hover', { opacity: v >= 100 ? undefined : v / 100 })} />
+        </div>
+      )}
+      <label className="check"><input type="checkbox" checked={!!m.press} onChange={(e) => setG('press', e.target.checked ? { scale: 0.97, duration: 120 } : null)} /> On press</label>
+      {m.press && (
+        <div className="row">
+          <NumberField label="Sc" title="Scale while pressed (%)" value={pctOf(m.press.scale)} min={0} max={400} suffix="%" onChange={(v) => setG('press', { scale: v === 100 ? undefined : v / 100 })} />
+          <NumberField label="ms" title="Duration (milliseconds)" value={m.press.duration ?? 120} min={0} max={10000} step={10} onChange={(v) => setG('press', { duration: v })} />
+        </div>
+      )}
+      {any && <p className="muted small">Plays on the published page and in the presentation. Visitors who ask their system for less motion don't see it.</p>}
+    </Section>
+  );
+}
+
 function EffectsSection({ ctl, sel }: { ctl: EditorCtl; sel: Box[] }) {
   const lists = sel.map((b) => effectsOf(b.node));
   const same = lists.every((l) => JSON.stringify(l) === JSON.stringify(lists[0]));

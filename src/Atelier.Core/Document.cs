@@ -215,6 +215,7 @@ public sealed partial class Document
                 throw new DocumentException("A vector's path is SVG path data (commands, numbers, spaces and commas).");
             if (k == "runs") CheckRuns(v);
             if (k == "onClick") CheckInteraction(v);
+            if (k == "motion") CheckMotion(v);
             // An instance can give a vector inside it another outline: the same rule applies to that override.
             if (k == "overrides" && v is JsonObject ov)
                 foreach (var (_, o) in ov)
@@ -223,6 +224,7 @@ public sealed partial class Document
                         throw new DocumentException("A vector's path is SVG path data (commands, numbers, spaces and commas).");
                     if (o is JsonObject or2 && or2.ContainsKey("runs")) CheckRuns(or2["runs"]);
                     if (o is JsonObject oc && oc.ContainsKey("onClick")) CheckInteraction(oc["onClick"]);
+                    if (o is JsonObject om && om.ContainsKey("motion")) CheckMotion(om["motion"]);
                 }
         }
     }
@@ -250,6 +252,45 @@ public sealed partial class Document
                 if (o.ContainsKey(k) && (o[k] is not JsonValue b || !b.TryGetValue<bool>(out _))) throw new DocumentException($"A run's {k} is true or false.");
             if (o.ContainsKey("color") && (o["color"] is not JsonValue c || !c.TryGetValue<string>(out var cs) || !ColorPattern().IsMatch(cs))) throw new DocumentException("A run's colour is #rrggbb or #rrggbbaa.");
             if (o.ContainsKey("href") && (o["href"] is not JsonValue h || !h.TryGetValue<string>(out var hs) || !HrefPattern().IsMatch(hs))) throw new DocumentException("A run's link is a web or mail address, a phone number, or a path on the site.");
+        }
+    }
+
+    private static readonly Dictionary<string, (double Min, double Max)> MotionRanges = new()
+    {
+        ["opacity"] = (0, 1), ["x"] = (-2000, 2000), ["y"] = (-2000, 2000), ["scale"] = (0, 4), ["rotate"] = (-720, 720),
+        ["blur"] = (0, 100), ["duration"] = (0, 10000), ["delay"] = (0, 10000),
+    };
+
+    /// <summary>
+    /// Motion on published pages (checkMotion in the editor): appear {on load|view|repeat, pose numbers, duration, delay, ease},
+    /// hover and press {pose numbers without blur, duration}. Names and numbers only: it becomes a data-motion attribute.
+    /// </summary>
+    private static void CheckMotion(JsonNode? v)
+    {
+        if (v is null) return;
+        if (v is not JsonObject o) throw new DocumentException("Motion is an object.");
+        foreach (var (part, val) in o)
+        {
+            if (part is not ("appear" or "hover" or "press")) throw new DocumentException($"Motion can't have {part}.");
+            if (val is null) continue;
+            if (val is not JsonObject g) throw new DocumentException($"Motion's {part} is an object.");
+            foreach (var (k, x) in g)
+            {
+                if (part == "appear" && k == "on")
+                {
+                    if (x is not JsonValue ov || !ov.TryGetValue<string>(out var on) || on is not ("load" or "view" or "repeat")) throw new DocumentException("An appear effect plays on load, view or repeat.");
+                    continue;
+                }
+                if (part == "appear" && k == "ease")
+                {
+                    if (x is not JsonValue ev || !ev.TryGetValue<string>(out var e) || e is not ("out" or "in" or "inout" or "linear" or "spring")) throw new DocumentException("An easing is out, in, inout, linear or spring.");
+                    continue;
+                }
+                if (!MotionRanges.TryGetValue(k, out var r) || (part != "appear" && k is "blur" or "delay")) throw new DocumentException($"Motion's {part} can't have {k}.");
+                if (x is not JsonValue nv || nv.GetValueKind() != JsonValueKind.Number || !double.TryParse(nv.ToJsonString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) || d < r.Min || d > r.Max)
+                    throw new DocumentException($"Motion's {k} is a number from {r.Min} to {r.Max}.");
+            }
+            if (part == "appear" && g["on"] is null) throw new DocumentException("An appear effect says when it plays.");
         }
     }
 

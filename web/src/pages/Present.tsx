@@ -4,6 +4,7 @@ import { canvasMeasurer, drawBoxes, ImageCache } from '../doc/render';
 import { fontsRevision, loadBrandFonts, onFontsChanged } from '../doc/fonts';
 import { breakpointsOf } from '../doc/responsive';
 import { smartFrame } from '../doc/smart';
+import { appearDone, ease as easeOf, poseAt, type LayerMotion } from '../doc/motion';
 import { DocStore } from '../doc/store';
 import { Sync } from '../doc/sync';
 import { PROTOTYPE_URL, type Interaction, type Transition } from '../doc/model';
@@ -26,7 +27,7 @@ export function Present({ fileId }: { fileId: string }) {
   const params = new URLSearchParams(location.search);
   const [store] = useState(() => new DocStore());
   const [ready, setReady] = useState(false);
-  const state = useRef<{ frame: string | null; history: { frame: string; how: Interaction | null }[]; anim: { from: string; t0: number; how: Interaction } | null; overlays: Overlay[]; hover: boolean; scroll: number }>({ frame: null, history: [], anim: null, overlays: [], hover: false, scroll: 0 });
+  const state = useRef<{ frame: string | null; history: { frame: string; how: Interaction | null }[]; anim: { from: string; t0: number; how: Interaction } | null; overlays: Overlay[]; hover: boolean; scroll: number; shown: Map<string, number>; seen: Map<string, number>; gestures: Map<string, { kind: 'hover' | 'press'; on: boolean; t: number }> }>({ frame: null, history: [], anim: null, overlays: [], hover: false, scroll: 0, shown: new Map(), seen: new Map(), gestures: new Map() });
   const [, force] = useState(0);
 
   useEffect(() => {
@@ -75,6 +76,46 @@ export function Present({ fileId }: { fileId: string }) {
       const pos = o.how.position ?? 'center';
       return { s: f.s, x: pos === 'left' ? left : pos === 'right' ? right - W : cx, y: pos === 'top' ? top : pos === 'bottom' ? bottom - H : cy };
     };
+    // Motion: appear effects start when their frame is shown (or, for scrolled ones, when they come into view); hover and
+    // press follow the pointer. `moreMotion` asks for another frame while anything is still moving.
+    let moreMotion = false;
+    const gestureWeight = (id: string, kind: 'hover' | 'press', dur: number) => {
+      const g = state.current.gestures.get(`${kind}:${id}`);
+      if (!g) return 0;
+      const t = Math.min(1, (performance.now() - g.t) / Math.max(1, dur));
+      if (t < 1) moreMotion = true;
+      return g.on ? easeOf('out', t) : 1 - easeOf('out', t);
+    };
+    const poseFor = (frameId: string) => (b: Box) => {
+      const m = b.node.motion as LayerMotion | undefined;
+      if (!m) return null;
+      const st = state.current;
+      const now = performance.now();
+      let since: number | null = null;
+      if (m.appear?.on) {
+        const start = m.appear.on === 'load' ? st.shown.get(frameId) ?? (st.shown.set(frameId, now), now) : st.seen.get(b.id);
+        since = start === undefined ? null : now - start;
+        if (since === null || !appearDone(m, since)) moreMotion = true;
+      }
+      return poseAt(m, since, m.hover ? gestureWeight(b.id, 'hover', m.hover.duration ?? 200) : 0, m.press ? gestureWeight(b.id, 'press', m.press.duration ?? 120) : 0);
+    };
+    /** Marks the layers with a scrolled appear effect that are now in the window (and, for "each time", those that left). */
+    const watchView = (frame: Box, p: Place) => {
+      const st = state.current;
+      const { h } = size();
+      const now = performance.now();
+      const walk = (b: Box) => {
+        const on = (b.node.motion as LayerMotion | undefined)?.appear?.on;
+        if (on === 'view' || on === 'repeat') {
+          const top = p.y + (b.y - frame.y) * p.s, bottom = top + b.h * p.s;
+          const visible = bottom > 0 && top < h - Math.min(b.h * p.s, h) * 0.2;
+          if (visible && !st.seen.has(b.id)) st.seen.set(b.id, now);
+          if (!visible && on === 'repeat' && st.seen.has(b.id) && (bottom < 0 || top > h)) st.seen.delete(b.id);
+        }
+        b.children.forEach(walk);
+      };
+      walk(frame);
+    };
     const paintAt = (ctx: CanvasRenderingContext2D, b: Box, p: Place, alpha: number, dx = 0, dy = 0, shown: Box = b) => {
       ctx.save();
       ctx.globalAlpha = alpha;
@@ -83,7 +124,8 @@ export function Present({ fileId }: { fileId: string }) {
       ctx.translate(-b.x, -b.y);
       ctx.save();
       ctx.beginPath(); ctx.rect(b.x, b.y, b.w, b.h); ctx.clip();
-      drawBoxes(ctx, [shown], { images });
+      if (shown === b) watchView(b, p);
+      drawBoxes(ctx, [shown], { images, pose: shown === b ? poseFor(b.id) : undefined });
       ctx.restore();
       ctx.restore();
     };
@@ -103,6 +145,7 @@ export function Present({ fileId }: { fileId: string }) {
       if (!cur) return;
       const now = performance.now();
       let moving = false;
+      moreMotion = false;
       const W = c.clientWidth, H = c.clientHeight;
       const a = st.anim;
       if (a) {
@@ -138,7 +181,7 @@ export function Present({ fileId }: { fileId: string }) {
         const dy = tr === 'slide-up' ? H * off : tr === 'slide-down' ? -H * off : 0;
         paintAt(ctx, ob, p, tr === 'dissolve' || tr === 'smart' ? e : 1, dx, dy);
       }
-      if (moving) raf = requestAnimationFrame(draw);
+      if (moving || moreMotion) raf = requestAnimationFrame(draw);
     }
     const redraw = () => { if (!raf) raf = requestAnimationFrame(draw); };
     const go = (to: string, how: Interaction | null, push = true) => {
@@ -149,6 +192,10 @@ export function Present({ fileId }: { fileId: string }) {
       st.scroll = 0;
       st.overlays = [];
       st.anim = how && how.transition !== 'instant' && from ? { from, t0: performance.now(), how } : null;
+      // The new frame's appear effects start once the transition has brought it in.
+      st.shown.set(to, performance.now() + (st.anim ? Math.max(1, how!.duration ?? 300) : 0));
+      st.seen.clear();
+      st.gestures.clear();
       const url = new URL(location.href);
       url.searchParams.set('frame', to);
       history.replaceState(null, '', url);
@@ -174,11 +221,16 @@ export function Present({ fileId }: { fileId: string }) {
       if (action === 'close') { closeTop(); return; }
       if (action === 'url') { if (l.url && PROTOTYPE_URL.test(l.url)) window.open(l.url, '_blank', 'noopener,noreferrer'); return; }
       if (!l.to || !store.get(l.to)) return;
-      if (action === 'overlay') { state.current.overlays.push({ frame: l.to, how: l, t0: performance.now(), closing: null }); redraw(); return; }
+      if (action === 'overlay') {
+        state.current.overlays.push({ frame: l.to, how: l, t0: performance.now(), closing: null });
+        state.current.shown.set(l.to, performance.now() + (l.transition === 'instant' ? 0 : Math.max(1, l.duration ?? 300)));
+        redraw();
+        return;
+      }
       go(l.to, l);
     };
     /** Where a click lands: the top overlay (or outside it), else the frame. */
-    const hitAt = (clientX: number, clientY: number): { link: Interaction | null; outside: Overlay | null } => {
+    const hitAt = (clientX: number, clientY: number): { link: Interaction | null; outside: Overlay | null; box?: Box | null } => {
       const st = state.current;
       const r = ref.current!.getBoundingClientRect();
       const px = clientX - r.left, py = clientY - r.top;
@@ -204,9 +256,9 @@ export function Present({ fileId }: { fileId: string }) {
       hit(box);
       for (let b: Box | null = found; b; b = b.parent) {
         const l = b.node.onClick;
-        if (l && (l.action === 'back' || l.action === 'close' || (l.action === 'url' && l.url) || (l.to && store.get(l.to)))) return { link: l, outside: null };
+        if (l && (l.action === 'back' || l.action === 'close' || (l.action === 'url' && l.url) || (l.to && store.get(l.to)))) return { link: l, outside: null, box: found };
       }
-      return { link: null, outside: null };
+      return { link: null, outside: null, box: found };
     };
     const c = ref.current!;
     const click = (e: MouseEvent) => {
@@ -214,7 +266,25 @@ export function Present({ fileId }: { fileId: string }) {
       if (h.outside) { if (h.outside.how.closeOutside !== false) closeTop(); return; }
       if (h.link) act(h.link);
     };
-    const mm = (e: MouseEvent) => { const on = !!hitAt(e.clientX, e.clientY).link; if (on !== state.current.hover) { state.current.hover = on; c.style.cursor = on ? 'pointer' : 'default'; } };
+    /** Hover and press: the layer under the pointer and the layers it's in, where they have that effect. */
+    const gesture = (kind: 'hover' | 'press', under: Box | null | undefined) => {
+      const st = state.current;
+      const want = new Set<string>();
+      for (let b = under ?? null; b; b = b.parent) if ((b.node.motion as LayerMotion | undefined)?.[kind]) want.add(b.id);
+      const now = performance.now();
+      let changed = false;
+      for (const [k, g] of st.gestures) if (k.startsWith(kind + ':') && g.on && !want.has(k.slice(kind.length + 1))) { g.on = false; g.t = now; changed = true; }
+      for (const id of want) { const g = st.gestures.get(`${kind}:${id}`); if (!g || !g.on) { st.gestures.set(`${kind}:${id}`, { kind, on: true, t: now }); changed = true; } }
+      if (changed) redraw();
+    };
+    const mm = (e: MouseEvent) => {
+      const h = hitAt(e.clientX, e.clientY);
+      gesture('hover', h.box);
+      const on = !!h.link;
+      if (on !== state.current.hover) { state.current.hover = on; c.style.cursor = on ? 'pointer' : 'default'; }
+    };
+    const md = (e: MouseEvent) => gesture('press', hitAt(e.clientX, e.clientY).box);
+    const mu = () => gesture('press', null);
     const key = (e: KeyboardEvent) => {
       const st = state.current;
       if (e.key === 'Backspace' || e.key === 'ArrowLeft') back();
@@ -225,6 +295,8 @@ export function Present({ fileId }: { fileId: string }) {
     c.addEventListener('wheel', wheel, { passive: false });
     c.addEventListener('click', click);
     c.addEventListener('mousemove', mm);
+    c.addEventListener('mousedown', md);
+    window.addEventListener('mouseup', mu);
     window.addEventListener('keydown', key);
     window.addEventListener('resize', redraw);
     store.subscribe(() => {
@@ -232,8 +304,13 @@ export function Present({ fileId }: { fileId: string }) {
       setReady(true);
       redraw();
     });
-    sync.onInit = () => { if (!state.current.frame) state.current.frame = startFrame(); setReady(true); redraw(); };
-    return () => { offFonts(); sync.close(); c.removeEventListener('click', click); c.removeEventListener('wheel', wheel); c.removeEventListener('mousemove', mm); window.removeEventListener('keydown', key); window.removeEventListener('resize', redraw); cancelAnimationFrame(raf); };
+    sync.onInit = () => {
+      if (!state.current.frame) state.current.frame = startFrame();
+      if (state.current.frame && !state.current.shown.has(state.current.frame)) state.current.shown.set(state.current.frame, performance.now() + 150);
+      setReady(true);
+      redraw();
+    };
+    return () => { offFonts(); sync.close(); c.removeEventListener('click', click); c.removeEventListener('wheel', wheel); c.removeEventListener('mousemove', mm); c.removeEventListener('mousedown', md); window.removeEventListener('mouseup', mu); window.removeEventListener('keydown', key); window.removeEventListener('resize', redraw); cancelAnimationFrame(raf); };
   }, [fileId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const cur = state.current.frame ? store.get(state.current.frame) : null;

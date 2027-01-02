@@ -1,3 +1,4 @@
+import { ease, poseAt, type LayerMotion, type PoseNow } from '../doc/motion';
 import { useEffect, useRef, useState } from 'react';
 import type { Box } from '../doc/layout';
 import { hasLayout } from '../doc/layout';
@@ -51,7 +52,8 @@ export function Canvas({ ctl }: { ctl: EditorCtl }) {
       ctx.scale(zoom, zoom);
       ctx.translate(-x, -y);
       const top = ctl.layout().top;
-      drawBoxes(ctx, top, { images: ctl.images, hideTextOf: ctl.editingText });
+      const mp = ctl.motionPreview;
+      drawBoxes(ctx, top, { images: ctl.images, hideTextOf: ctl.editingText, pose: mp ? (b) => previewPose(b, mp.ids, performance.now() - mp.t0) : undefined });
       ctx.restore();
       overlays(ctx, ctl, top, drag.current);
     };
@@ -611,4 +613,22 @@ function truncate(ctx: CanvasRenderingContext2D, t: string, max: number) {
 export function isTyping(e: KeyboardEvent | ClipboardEvent) {
   const t = e.target as HTMLElement | null;
   return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+}
+
+/**
+ * The preview's timeline for a layer: its appear effect (with its delay), then 400 ms later a hover in and out, then a press.
+ */
+function previewPose(b: Box, ids: Set<string>, t: number): PoseNow | null {
+  const m = b.node.motion as LayerMotion | undefined;
+  if (!m || !ids.has(b.id)) return null;
+  const appearEnd = m.appear ? (m.appear.delay ?? 0) + (m.appear.duration ?? 500) * (m.appear.ease === 'spring' ? 1.6 : 1) + 300 : 0;
+  const ramp = (start: number, len: number, hold: number) => {
+    const x = t - start;
+    if (x <= 0 || x >= len * 2 + hold) return 0;
+    return x < len ? ease('out', x / len) : x < len + hold ? 1 : 1 - ease('out', (x - len - hold) / len);
+  };
+  const ht = m.hover?.duration ?? 200, pt = m.press?.duration ?? 120;
+  const hover = m.hover ? ramp(appearEnd, ht, 600) : 0;
+  const press = m.press ? ramp(appearEnd + (m.hover ? ht * 2 + 700 : 0), pt, 250) : 0;
+  return poseAt(m, t, hover, press);
 }

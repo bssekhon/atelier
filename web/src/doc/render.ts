@@ -3,6 +3,7 @@ import { fontsRevision } from './fonts';
 import { assetUrl } from '../api';
 import { runFont, type Box } from './layout';
 import { runsOf, segments } from './runs';
+import type { PoseNow } from './motion';
 import { BLEND_MODES, blurOf, canvasPaint, shadowsOf } from './effects';
 import { segsOf, tracePath } from './path';
 
@@ -35,6 +36,8 @@ export interface DrawOptions {
   images: ImageCache;
   /** A box not to draw the text of (it's being edited in place). */
   hideTextOf?: string | null;
+  /** Motion being played (the presentation, or a preview): a layer's pose now, added to how it's designed. */
+  pose?: (b: Box) => PoseNow | null;
 }
 
 export function shapePath(ctx: CanvasRenderingContext2D, b: Box, begin = true) {
@@ -96,8 +99,20 @@ function drawBox(ctx: CanvasRenderingContext2D, b: Box, o: DrawOptions) {
   if (n.visible === false) return;
   ctx.save();
   ctx.globalAlpha *= n.opacity ?? 1;
+  const pose = o.pose?.(b);
+  let poseBlur = 0;
+  if (pose) {
+    // As CSS transforms do: moved, then turned and scaled about the layer's centre; its children go with it.
+    const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+    ctx.translate(pose.x + cx, pose.y + cy);
+    if (pose.rotate) ctx.rotate((pose.rotate * Math.PI) / 180);
+    if (pose.scale !== 1) ctx.scale(pose.scale, pose.scale);
+    ctx.translate(-cx, -cy);
+    ctx.globalAlpha *= Math.max(0, Math.min(1, pose.opacity));
+    poseBlur = pose.blur;
+  }
   if (n.blend && n.blend !== 'normal' && (BLEND_MODES as readonly string[]).includes(n.blend)) ctx.globalCompositeOperation = n.blend as GlobalCompositeOperation;
-  const blur = blurOf(n, 'layer-blur');
+  const blur = blurOf(n, 'layer-blur') + poseBlur;
   if (blur > 0) ctx.filter = `blur(${blur * scaleOf(ctx)}px)`;
   if (n.type === 'text') {
     if (o.hideTextOf !== b.id && b.lines) {

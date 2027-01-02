@@ -95,6 +95,12 @@ public class DocumentTests
         d.Apply(Ops(new { op = "set", id = "t1", props = new { onClick = new { to = "", action = "url", url = "https://example.com", transition = "instant" } } }));
         Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "t1", props = new { onClick = new { to = "", action = "url", url = "javascript:alert(1)" } } })));
         Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "t1", props = new { onClick = new { to = "x", action = "overlay", backdrop = "black" } } })));
+        // Motion: names and numbers in range only (it's published as a data-motion attribute).
+        d.Apply(Ops(new { op = "set", id = "t1", props = new { motion = new { appear = new { on = "view", opacity = 0, y = 24, duration = 500, ease = "spring" }, hover = new { scale = 1.05 }, press = new { scale = 0.97 } } } }));
+        Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "t1", props = new { motion = new { appear = new { on = "view", opacity = 3 } } } })));
+        Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "t1", props = new { motion = new { appear = new { opacity = 0 } } } })));
+        Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "t1", props = new { motion = new { hover = new { blur = 2 } } } })));
+        Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "t1", props = new { motion = new { appear = new { on = "view", ease = "x\" onload=\"y" } } } })));
     }
 
     [Fact]

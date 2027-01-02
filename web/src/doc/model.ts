@@ -1,4 +1,5 @@
 import { checkRuns, type TextRun } from './runs';
+import { checkMotion, type LayerMotion } from './motion';
 
 // The document model: a flat map of nodes, each with a parent and a fractional key. The same rules as the server's Document.
 export type NodeType = 'root' | 'page' | 'frame' | 'rect' | 'ellipse' | 'vector' | 'text' | 'image' | 'component' | 'instance' | 'collection' | 'variable' | 'site';
@@ -36,6 +37,8 @@ export interface DNode {
   fill?: Paint | null; stroke?: Stroke | null; radius?: number; shadow?: Shadow | null; clip?: boolean;
   // a mask: this shape clips the layers above it in the same parent (its own paint isn't drawn)
   mask?: boolean;
+  // motion on published pages: appear (on load or scrolled into view), hover and press (see doc/motion.ts)
+  motion?: LayerMotion | null;
   // effects replace `shadow` once set (older files keep their one shadow there); blend: a CSS mix-blend-mode
   effects?: Effect[] | null; blend?: string | null;
   // auto layout (frame, component, instance)
@@ -128,6 +131,7 @@ export function applyOps(nodes: Map<string, DNode>, ops: Op[]): { undo: () => vo
           checkPath(n.path);
           checkRunsProp(n.runs);
           checkInteraction(n.onClick);
+          checkMotionProp(n.motion);
           checkOverridePaths(n.overrides);
           const clean: DNode = { ...n };
           for (const k of Object.keys(clean)) if (clean[k] === null) delete clean[k];
@@ -145,6 +149,7 @@ export function applyOps(nodes: Map<string, DNode>, ops: Op[]): { undo: () => vo
             if (k === 'path') checkPath(v);
             if (k === 'runs') checkRunsProp(v);
             if (k === 'onClick') checkInteraction(v);
+            if (k === 'motion') checkMotionProp(v);
             if (k === 'overrides') checkOverridePaths(v);
             if (v === null || v === undefined) delete next[k]; else next[k] = v;
           }
@@ -219,6 +224,11 @@ function checkInteraction(v: unknown) {
   if (o.backdrop !== undefined && (typeof o.backdrop !== 'string' || !/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(o.backdrop))) throw new DocError("An overlay's backdrop is #rrggbb or #rrggbbaa.");
 }
 
+function checkMotionProp(v: unknown) {
+  const e = checkMotion(v);
+  if (e) throw new DocError(e);
+}
+
 function checkRunsProp(v: unknown) {
   const e = checkRuns(v);
   if (e) throw new DocError(e);
@@ -229,6 +239,7 @@ function checkOverridePaths(v: unknown) {
     if (o && typeof o === 'object' && 'path' in o) checkPath((o as { path: unknown }).path);
     if (o && typeof o === 'object' && 'runs' in o) checkRunsProp((o as { runs: unknown }).runs);
     if (o && typeof o === 'object' && 'onClick' in o) checkInteraction((o as { onClick: unknown }).onClick);
+    if (o && typeof o === 'object' && 'motion' in o) checkMotionProp((o as { motion: unknown }).motion);
   }
 }
 

@@ -112,6 +112,21 @@ selection. Typing inside a styled word continues its style.
   layer's content field to **Fixed** to keep the design's text exactly, colours included; its links become link fields.
 * Sizes and fonts stay the layer's own (one size and font per text).
 
+## Motion
+
+**Motion** in the Design panel makes a layer move on the published page:
+
+* **Appear:** when the page loads, when it's scrolled into view, or each time it comes into view. Pick an effect (fade,
+  slide up/down/in, grow, blur in) or set where it starts from yourself (opacity, x, y, scale, turn, blur), then the
+  duration, delay and easing (ease out, in and out, in, linear, spring).
+* **On hover** and **On press:** scale, move and fade while the pointer is over it or pressing it.
+* **▶** in the section previews it on the canvas; **Present** plays it (appear effects start when the frame is shown or
+  scrolled to, hover and press follow the pointer).
+* **In code and the library:** each layer gets a `data-motion` attribute (names and numbers only, such as
+  `appear=view o=0 y=24 t=500`), played by a small runtime with [Motion](https://motion.dev) (MIT). HTML export adds
+  `motion.js` (Motion from a CDN); React export adds `motion-runtime.js` (`npm install motion`). Visitors who ask their system
+  for less motion don't see it.
+
 ## Masks
 
 Tick **Use as mask** in **Layer** (or `Ctrl+Alt+M`) on a rectangle, ellipse, vector or frame. It isn't drawn; its outline

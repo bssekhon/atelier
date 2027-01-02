@@ -5,6 +5,7 @@ import { blurOf, effectsCss, gradientCss, linearLine, shadowsOf, stopsOf } from 
 import type { DNode } from './model';
 import { segsOf, toPathData, transformSegs } from './path';
 import { runCss, runsOf, segments } from './runs';
+import { motionAttr, motionRuntime, type LayerMotion } from './motion';
 
 export interface CodeFile { name: string; content: string }
 
@@ -264,27 +265,39 @@ export function textMarkup(n: DNode, cls: string, rules: string[] | null, jsx = 
   }).join('');
 }
 
+// ------------------------------------------------------------------------------------------- motion
+/** A layer's data-motion attribute (with a leading space), or ''. */
+export function motionAttrOf(n: DNode): string {
+  const m = motionAttr(n.motion as LayerMotion | undefined);
+  return m ? ` data-motion="${m}"` : '';
+}
+/** Puts data-motion on an inline svg's opening tag. */
+const svgWithMotion = (svg: string, n: DNode) => { const a = motionAttrOf(n); return a ? svg.replace('<svg ', `<svg${a} `) : svg; };
+
 // ------------------------------------------------------------------------------------------- HTML
 export function toHtml(doc: DocLike, root: Box, origin = location.origin): CodeFile[] {
   const names = new Names();
   const rules: string[] = [];
+  let moving = false;
   const el = (b: Box, parent: Box | null, depth: number): string => {
     if (isMaskBox(b)) return '';
     const cls = names.take(slug(b.node.name ?? b.node.type));
     rules.push(cssBlock(`.${cls}`, cssFor(doc, b, parent)));
     const pad = '  '.repeat(depth);
-    const attrs = [`class="${cls}"`, ...modeAttrs(doc, b.node).map(([k, v]) => `${k}="${v}"`)].join(' ');
+    const attrs = [`class="${cls}"`, ...modeAttrs(doc, b.node).map(([k, v]) => `${k}="${v}"`)].join(' ') + motionAttrOf(b.node);
+    if (motionAttrOf(b.node)) moving = true;
     if (b.node.type === 'text') return `${pad}<p ${attrs}>${textMarkup(b.node, cls, rules)}</p>`;
     if (b.node.type === 'image') return `${pad}<img ${attrs} src="${origin}/api/assets/${b.node.assetId}" alt="${esc(b.node.name ?? '')}">`;
-    if (b.node.type === 'vector') { rules.push(cssBlock(`.${cls}-p`, vectorPathCss(doc, b.node))); return `${pad}${vectorSvg(b.node, cls)}`; }
+    if (b.node.type === 'vector') { rules.push(cssBlock(`.${cls}-p`, vectorPathCss(doc, b.node))); return `${pad}${svgWithMotion(vectorSvg(b.node, cls), b.node)}`; }
     if (!b.children.length) return `${pad}<div ${attrs}></div>`;
     return `${pad}<div ${attrs}>\n${b.children.map((c) => el(c, b, depth + 1)).filter(Boolean).join('\n')}\n${pad}</div>`;
   };
   const body = el(root, null, 2);
   const toks = tokens(doc, collectionsFor(doc, usedVariables([root])));
   const css = `${toks.css}\n* { box-sizing: border-box; }\n\n${rules.join('\n\n')}\n`;
-  const html = `<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8">\n  <meta name="viewport" content="width=device-width, initial-scale=1">\n  <title>${esc(root.node.name ?? 'Design')}</title>\n  <link rel="stylesheet" href="styles.css">\n</head>\n<body>\n${body}\n</body>\n</html>\n`;
-  return [{ name: 'index.html', content: html }, { name: 'styles.css', content: css }];
+  const html = `<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8">\n  <meta name="viewport" content="width=device-width, initial-scale=1">\n  <title>${esc(root.node.name ?? 'Design')}</title>\n  <link rel="stylesheet" href="styles.css">\n${moving ? '  <script type="module">import { startMotion } from \'./motion.js\'; startMotion();</script>\n' : ''}</head>\n<body>\n${body}\n</body>\n</html>\n`;
+  // Motion: a small runtime that plays data-motion with the Motion library (from a CDN here; install it with npm to host it).
+  return [{ name: 'index.html', content: html }, { name: 'styles.css', content: css }, ...(moving ? [{ name: 'motion.js', content: motionRuntime('https://cdn.jsdelivr.net/npm/motion@15/+esm') }] : [])];
 }
 
 // ------------------------------------------------------------------------------------------- React
@@ -295,6 +308,7 @@ export function toHtml(doc: DocLike, root: Box, origin = location.origin): CodeF
 export function toReact(doc: DocLike, L: Layout, root: Box, origin = location.origin): CodeFile[] {
   const names = new Names();
   const rules: string[] = [];
+  let moving = false;
   const components = new Map<string, { fn: string; props: Map<string, { prop: string; text: string; path: string }>; code?: string }>();
   const fnNames = new Names();
 
@@ -326,7 +340,8 @@ export function toReact(doc: DocLike, L: Layout, root: Box, origin = location.or
     const css = cssFor(doc, b, parent);
     // A component's own rule has no specificity, so where an instance sits (its own class) always wins.
     rules.push(cssBlock(isCompRoot ? `:where(.${cls})` : `.${cls}`, css));
-    const modeA = modeAttrs(doc, n).map(([k, v]) => ` ${k}="${v}"`).join('');
+    const modeA = modeAttrs(doc, n).map(([k, v]) => ` ${k}="${v}"`).join('') + motionAttrOf(n);
+    if (motionAttrOf(n)) moving = true;
     const className = isCompRoot ? `className={['${cls}', className].filter(Boolean).join(' ')}` : `className="${cls}"`;
     if (n.type === 'instance' && n.componentId && doc.get(n.componentId)) {
       const info = componentInfo(n.componentId);
@@ -342,7 +357,7 @@ export function toReact(doc: DocLike, L: Layout, root: Box, origin = location.or
       return `${pad}<p ${className}${modeA}>${prop ? `{${prop}}` : textMarkup(n, cls, rules, true)}</p>`;
     }
     if (n.type === 'image') return `${pad}<img ${className}${modeA} src="${origin}/api/assets/${n.assetId}" alt=${JSON.stringify(n.name ?? '')} />`;
-    if (n.type === 'vector') { rules.push(cssBlock(`.${cls}-p`, vectorPathCss(doc, n))); return `${pad}${vectorSvg(n, cls, true)}`; }
+    if (n.type === 'vector') { rules.push(cssBlock(`.${cls}-p`, vectorPathCss(doc, n))); return `${pad}${svgWithMotion(vectorSvg(n, cls, true), n)}`; }
     if (!b.children.length) return `${pad}<div ${className}${modeA} />`;
     return `${pad}<div ${className}${modeA}>\n${b.children.map((c) => jsx(c, b, depth + 1, inComp)).filter(Boolean).join('\n')}\n${pad}</div>`;
   };
@@ -357,8 +372,12 @@ export function toReact(doc: DocLike, L: Layout, root: Box, origin = location.or
   }
   const comps = [...components.values()].map((c) => c.code).filter(Boolean).reverse();
   const toks = tokens(doc, collectionsFor(doc, usedVariables([root, ...[...components.keys()].map((id) => L.boxes.get(id) ?? L.layer(id)).filter(Boolean) as Box[]])));
-  const tsx = `import './styles.css';\n\n${[...comps, main].filter(Boolean).join('\n\n')}\n`;
-  return [{ name: `${pascal(slug(root.node.name ?? 'Design'))}.tsx`, content: tsx }, { name: 'styles.css', content: `${toks.css}\n* { box-sizing: border-box; }\n\n${rules.join('\n\n')}\n` }];
+  let code = [...comps, main].filter(Boolean).join('\n\n');
+  // Motion: each component starts the motion of what it shows (the runtime plays data-motion with the Motion library).
+  if (moving) code = `import { useEffect } from 'react';\nimport { startMotion } from './motion-runtime.js';\n\nfunction useDesignMotion() {\n  useEffect(() => startMotion(), []);\n}\n\n` + code.replace(/\) \{\n {2}return \(\n/g, ') {\n  useDesignMotion();\n  return (\n');
+  const tsx = `import './styles.css';\n${moving ? '' : '\n'}${code}\n`;
+  return [{ name: `${pascal(slug(root.node.name ?? 'Design'))}.tsx`, content: tsx }, { name: 'styles.css', content: `${toks.css}\n* { box-sizing: border-box; }\n\n${rules.join('\n\n')}\n` },
+    ...(moving ? [{ name: 'motion-runtime.js', content: motionRuntime('motion') }] : [])];
 }
 
 // ------------------------------------------------------------------------------------------- SVG

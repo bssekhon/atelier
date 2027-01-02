@@ -19,6 +19,9 @@ export interface Rect { x: number; y: number; w: number; h: number }
 
 interface Clip { atelier: 1; roots: string[]; nodes: DNode[]; boxes: Record<string, Rect> }
 
+/** How long a motion preview runs: appear, then hover and press. */
+export const PREVIEW_MS = 3200;
+
 export class EditorCtl {
   store = new DocStore();
   sync: Sync;
@@ -32,6 +35,8 @@ export class EditorCtl {
   pathEdit: PathEdit | null = null;
   hover: string | null = null;
   editingText: string | null = null;
+  /** Layers whose motion is being previewed on the canvas, and since when. */
+  motionPreview: { ids: Set<string>; t0: number } | null = null;
   tab: Tab = 'design';
   toasts: { id: number; text: string }[] = [];
   loaded = false;
@@ -387,6 +392,18 @@ export class EditorCtl {
   }
 
   /** Sets properties; for layers inside instances they're stored as the instance's overrides. */
+  /** Plays the layers' motion on the canvas: the appear effect, then a hover and a press. */
+  previewMotion(ids: string[]) {
+    this.motionPreview = { ids: new Set(ids), t0: performance.now() };
+    const tick = () => {
+      if (!this.motionPreview) return;
+      this.redraw();
+      if (performance.now() - this.motionPreview.t0 < PREVIEW_MS) requestAnimationFrame(tick);
+      else { this.motionPreview = null; this.redraw(); }
+    };
+    requestAnimationFrame(tick);
+  }
+
   setProps(ids: string[], props: Record<string, unknown>, undoable = true) {
     if (!this.guard()) return;
     const ops: Op[] = [];
