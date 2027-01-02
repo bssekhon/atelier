@@ -133,6 +133,11 @@ export function DesignPanel({ ctl }: { ctl: EditorCtl }) {
         </div>
         <div className="row"><span className="label-cell">Blend</span><Select label="Blend mode" value={common(nodes.map((n) => (n.blend ?? 'normal') as BlendMode))} options={BLEND_MODES.map((m) => [m, m === 'normal' ? 'Normal' : m[0].toUpperCase() + m.slice(1).replace('-', ' ')])} onChange={(m) => set({ blend: m === 'normal' ? null : m })} /></div>
         {allContainers && <label className="check"><input type="checkbox" checked={sel.every((b) => !!b.node.clip)} onChange={(e) => set({ clip: e.target.checked || null })} /> Clip content</label>}
+        {sel.every((b) => ['rect', 'ellipse', 'vector', 'frame'].includes(b.node.type)) && (
+          <label className="check" title="The layer isn't drawn; its outline clips the layers above it in the same frame or group, up to the next mask (Ctrl+Alt+M)">
+            <input type="checkbox" checked={sel.every((b) => b.node.mask === true)} onChange={(e) => set({ mask: e.target.checked || null })} /> Use as mask
+          </label>
+        )}
         {single && typeof single.node.figmaId === 'string' && figmaKey && (
           <a className="small" href={figmaNodeUrl(figmaKey, single.node.figmaId)} target="_blank" rel="noreferrer" title="This layer in the Figma file it was imported from">Open in Figma ↗</a>
         )}
@@ -532,7 +537,7 @@ function ContentFieldSection({ ctl, b }: { ctl: EditorCtl; b: Box }) {
           <div className="row">
             <span className="label-cell">Field</span>
             <Select label="Content field type" value={(n.cmsType ?? 'auto') as string} onChange={(v) => set({ cmsType: v === 'auto' ? null : v })}
-              options={n.type === 'text' ? [['auto', 'Automatic'], ['text', 'Text'], ['multiline', 'Multi-line text'], ['none', 'Fixed (no field)']] : [['auto', 'Image field'], ['none', 'Fixed (no field)']]} />
+              options={n.type === 'text' ? [['auto', 'Automatic'], ['text', 'Text'], ['multiline', 'Multi-line text'], ['rich', 'Rich text'], ['none', 'Fixed (no field)']] : [['auto', 'Image field'], ['none', 'Fixed (no field)']]} />
           </div>
           {type && (
             <div className="row">
@@ -548,7 +553,7 @@ function ContentFieldSection({ ctl, b }: { ctl: EditorCtl; b: Box }) {
         <Select label="Link" value={n.cmsLink === true ? 'yes' : n.cmsLink === false ? 'no' : 'auto'} onChange={(v) => set({ cmsLink: v === 'auto' ? null : v === 'yes' })}
           options={[['auto', `Automatic (${auto ? 'link' : 'no link'})`], ['yes', 'Link'], ['no', 'Not a link']]} />
       </div>
-      <p className="muted small">{type ? `Keystone authors fill in “${fieldLabel(n)}” (${type === 'multiline' ? 'multi-line text' : type}).` : fieldish ? 'Stays as designed.' : ''}{isLink(n, ctl.store) ? ' It links to a URL authors choose.' : ''} Publish the library to send changes.</p>
+      <p className="muted small">{type ? `Keystone authors fill in “${fieldLabel(n)}” (${type === 'multiline' ? 'multi-line text' : type === 'rich' ? 'rich text' : type}).` : fieldish ? 'Stays as designed.' : ''}{isLink(n, ctl.store) ? ' It links to a URL authors choose.' : ''} Publish the library to send changes.</p>
     </Section>
   );
 }

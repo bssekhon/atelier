@@ -59,8 +59,12 @@ instance, or route each file to one instance (sticky sessions by file ID).
 - **Variables** (top bar): collections of colours, numbers and texts with a column per mode (Light/Dark, Compact/Comfy…).
   Bind with the ◇ button next to fill, stroke, radius, gap or font size. Pick a frame's mode under **Variable modes**;
   everything inside follows it.
-- **Prototype** tab: pick a layer, choose where a click goes and the animation. **▶ Present** opens the flow in a new tab
-  (click links, `←` back, `R` restart, `Esc` edit). The presentation updates live as people edit.
+- **Prototype** tab: pick a layer and choose what a click does: **Go to a frame**, **Open an overlay** (a frame shown over
+  this one: centre, top, bottom, left or right; optionally dimming what's behind and closing on a click outside), **Go back**,
+  **Close the overlay** or **Open a web address**. Animations: instant, dissolve, **smart animate** (layers with the same name
+  in both frames move, resize, fade and change colour; the rest fade in or out) and slides. **▶ Present** opens the flow in a
+  new tab (click links, `←` back, which plays the way in backwards, `R` restart, `Esc` closes an overlay or goes back to
+  editing). The presentation updates live as people edit.
 - **Code** tab: React + CSS, HTML + CSS, SVG for the selected layer, and design tokens (JSON and CSS custom properties) for the
   file. Auto layout becomes flexbox; variables become `var(--collection-name)`; each component becomes a React component whose
   texts are props, and instances pass their overridden texts. **Export** in the Design tab saves PNG (1–4×) or SVG.
@@ -94,6 +98,26 @@ Content-Security-Policy is unchanged. Text is measured again once the fonts have
   format, mimeType), worked out by the server. MCP's `get_library` and `get_tokens` include that list, and `get_font` returns
   a face's file (only one its library uses).
 * Only upload fonts your licence allows on the web.
+
+## Mixed text styles
+
+Part of a text can have its own weight, slant, underline, strike-through, colour or link. While editing a text (double-click
+it), select some of it and use the bar above it, or `Ctrl+B` bold, `Ctrl+I` italic, `Ctrl+U` underline, `Ctrl+Shift+X`
+strike-through, `Ctrl+K` link; with nothing selected the bar styles the whole text. ⌫ on the bar clears the styles of the
+selection. Typing inside a styled word continues its style.
+
+* **In code and exports:** each styled part is a `<span>` (or an `<a>` for a link) with its own class; SVG gets `<tspan>`s.
+* **In the published library:** a text with mixed styles becomes a **rich text** content field, so authors keep bold,
+  italics, underline, strike-through and links (colours stay in the design only: the CMS's rich text has none). Set the
+  layer's content field to **Fixed** to keep the design's text exactly, colours included; its links become link fields.
+* Sizes and fonts stay the layer's own (one size and font per text).
+
+## Masks
+
+Tick **Use as mask** in **Layer** (or `Ctrl+Alt+M`) on a rectangle, ellipse, vector or frame. It isn't drawn; its outline
+clips the layers above it in the same frame, up to the next mask. Put the mask and what it masks in a frame of their own to
+keep it from clipping the rest (a circle over a photo: a frame with the circle, then the photo). Masks come across in code as
+`clip-path: path(…)` and in SVG as a `<clipPath>`.
 
 ## Gradients, effects and blend modes
 
@@ -378,12 +402,15 @@ file isn't changed.
   rectangles, ellipses, text (font, size, weight, line height, alignment, colour), image fills, linear and radial gradients,
   strokes, corner radius, drop and inner shadows, layer and background blur, blend modes, components, **component sets as variant sets** (`Button` with `Type=Primary` becomes `Button / Primary`), instances
   with their text, colour, visibility and image overrides, **variables with their modes** (colours, numbers and text; aliases
-  followed) and the layers bound to them, and click-to-navigate prototype links.
+  followed) and the layers bound to them, **mixed text styles** (bold, italics, underline, strike-through, colour and links in
+  part of a text), **masks** drawn by their outline, and prototype clicks: go to a frame, overlays (with their position,
+  backdrop and click-outside setting), back, close, web addresses, and smart animate.
 * **Vectors and icons** (paths, boolean groups, stars, polygons, lines, arcs) come across as **editable vectors** with their
   fill, stroke, line ends and joins, and colour variables; a recoloured icon in an instance is an override. A boolean group
   becomes its result (one shape). A stroke-only line or path becomes its stroke's outline, filled with the stroke colour.
   Rotated vectors, and rotated rectangles and ellipses with a plain fill, are turned into their rotated outline.
-* **As pictures:** what Atelier can't draw exactly (rotated frames, groups and text, masked layers, skewed layers,
+* **As pictures:** what Atelier can't draw exactly (rotated frames, groups and text, luminance masks and see-through or image
+  masks, skewed layers,
   vectors with gradient, image or several fills,
   a fill with an inside or outside stroke, angular and diamond gradients on shapes) is rendered by Figma and comes across as
   a fixed image (not a content field). Angular and diamond gradients on frames

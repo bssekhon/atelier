@@ -84,6 +84,20 @@ public class DocumentTests
     }
 
     [Fact]
+    public void Text_runs_and_prototype_links_are_checked()
+    {
+        var d = Document.CreateNew("Test");
+        d.Apply(Ops(Create("t1", "text", "page-1", "V", new { text = "Hello world", runs = new object[] { new { start = 0, end = 5, fontWeight = 700, color = "#ff000080", href = "/about" } } })));
+        Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "t1", props = new { runs = new object[] { new { start = 0, end = 5, href = "javascript:alert(1)" } } } })));
+        Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "t1", props = new { runs = new object[] { new { start = 0, end = 5, color = "red" } } } })));
+        Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "t1", props = new { runs = new object[] { new { start = 3, end = 1 } } } })));
+        Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "t1", props = new { runs = new object[] { new { start = 0, end = 1, style = "x" } } } })));
+        d.Apply(Ops(new { op = "set", id = "t1", props = new { onClick = new { to = "", action = "url", url = "https://example.com", transition = "instant" } } }));
+        Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "t1", props = new { onClick = new { to = "", action = "url", url = "javascript:alert(1)" } } })));
+        Assert.Throws<DocumentException>(() => d.Apply(Ops(new { op = "set", id = "t1", props = new { onClick = new { to = "x", action = "overlay", backdrop = "black" } } })));
+    }
+
+    [Fact]
     public void Properties_set_and_clear()
     {
         var d = Document.CreateNew("Test");

@@ -172,6 +172,13 @@ function useKeyboard(ctl: EditorCtl) {
       if (mod && k === 'd') { stop(); ctl.duplicate(); return; }
       if (mod && k === 'a') { stop(); selectAll(ctl); return; }
       if (mod && e.altKey && k === 'k') { stop(); ctl.createComponent(); return; }
+      if (mod && e.altKey && e.code === 'KeyM') {
+        // Use as mask (and back): shapes and frames only.
+        stop();
+        const sel = ctl.selectedBoxes().filter((b) => ['rect', 'ellipse', 'vector', 'frame'].includes(b.node.type));
+        if (sel.length) ctl.setProps(sel.map((b) => b.id), { mask: sel.every((b) => b.node.mask === true) ? null : true });
+        return;
+      }
       if (mod && e.altKey && k === 'g') { stop(); ctl.wrap('frame', { fill: null, clip: false }); return; }
       if (mod && k === 'g' && !e.altKey) { stop(); ctl.wrap('frame', { fill: null, clip: false }); return; }
       if (mod && e.shiftKey && k === 'h') { stop(); const ids = ctl.selection; const hide = ctl.selectedBoxes().some((b) => b.node.visible !== false); ctl.setProps(ids, { visible: hide ? false : null }); return; }

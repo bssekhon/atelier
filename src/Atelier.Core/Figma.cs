@@ -125,7 +125,10 @@ public sealed class FigmaConverter
         var ids = _out.Nodes.Select(n => Str(n["id"])).ToHashSet();
         foreach (var n in _out.Nodes)
         {
-            if (n["onClick"]?["to"] is JsonNode to && !ids.Contains(to.ToString())) n.Remove("onClick");
+            if (n["onClick"] is JsonObject oc && Str(oc["action"]) is null or "overlay" && !ids.Contains(Str(oc["to"]) ?? "")) n.Remove("onClick");
+            // An overlay sits where its frame says and closes as it says (Figma keeps that on the overlay's frame).
+            else if (n["onClick"] is JsonObject ov && Str(ov["action"]) == "overlay" && _overlays.TryGetValue(Str(ov["to"])!, out var how))
+                foreach (var (k, v) in how) ov[k] = v?.DeepClone();
             if (Str(n["startFrame"]) is { } sf && !ids.Contains(sf)) n.Remove("startFrame");
         }
         return _out;
@@ -223,11 +226,13 @@ public sealed class FigmaConverter
         }
         if (type == "INSTANCE") Warn("remote", "Instances of components from other Figma files came across as plain layers (their components aren't in this file).");
 
-        var render = Rendered.Contains(type) || Rotated(f) || HasMask(f)
+        var render = Rendered.Contains(type) || Rotated(f) || HasMask(f) && !MasksEditable(f)
             || type is "RECTANGLE" or "ELLIPSE" && (Visible(f["fills"]).Count(p => Str(p["type"]) is not ("SOLID" or "IMAGE" or "GRADIENT_LINEAR" or "GRADIENT_RADIAL")) > 0 || Visible(f["fills"]).Count() > 1 || EllipseArc(f));
         if (type is "COMPONENT" or "COMPONENT_SET") render = false;   // components stay editable (instances refer to them)
 
         var node = new JsonObject { ["id"] = id, ["parent"] = parent, ["key"] = NextKey(parent), ["name"] = Str(f["name"]) ?? type.ToLowerInvariant(), ["figmaId"] = fid };
+        // A mask whose outline does the masking: it stays a shape that clips the layers above it (see MasksEditable).
+        if (f["isMask"]?.GetValue<bool>() == true) node["mask"] = true;
         // Vector-like layers Atelier can draw itself become vectors (their own outline, editable), not pictures.
         // Rotated ones too: their outline is turned by the layer's own transform (a rotated parent is a picture, so it's the
         // only rotation there is); rotated rectangles and ellipses with plain paints go the same way.
@@ -484,25 +489,93 @@ public sealed class FigmaConverter
         var align = Str(s["textAlignHorizontal"]) switch { "CENTER" => "center", "RIGHT" => "right", _ => null };
         if (align != null) node["textAlign"] = align;
         node["textSize"] = Str(s["textAutoResize"]) switch { "WIDTH_AND_HEIGHT" => "auto-width", "HEIGHT" => "auto-height", _ => "fixed" };
-        if (f["characterStyleOverrides"] is JsonArray { Count: > 0 } mixed && mixed.Any(x => (Num(x) ?? 0) != 0))
-            Warn("mixed", "Texts with mixed styles (part bold, part another colour) came across in one style.");
+        Runs(node, f, s);
+    }
+
+    /// <summary>
+    /// Mixed styles: characterStyleOverrides (a style number per character) and styleOverrideTable become runs of weight,
+    /// slant, underline or strike-through, colour and link. Other differences (size, font) keep the layer's style.
+    /// </summary>
+    private void Runs(JsonObject node, JsonObject f, JsonObject s)
+    {
+        var text = node["text"]!.ToString();
+        var baseWeight = (int)(Num(s["fontWeight"]) ?? 400);
+        var baseItalic = s["italic"]?.GetValue<bool>() == true;
+        var baseDeco = Str(s["textDecoration"]);
+        var baseColor = Visible(f["fills"]).FirstOrDefault() is JsonObject bf && Str(bf["type"]) == "SOLID" ? HexA(bf["color"], Num(bf["opacity"]) ?? 1) : null;
+        var table = f["styleOverrideTable"] as JsonObject;
+        var per = f["characterStyleOverrides"] as JsonArray ?? [];
+        var styles = new Dictionary<int, JsonObject?>();
+        JsonObject? StyleFor(int id)
+        {
+            if (id == 0) return null;
+            if (styles.TryGetValue(id, out var done)) return done;
+            var o = table?[id.ToString()] as JsonObject;
+            var r = new JsonObject();
+            if (o != null)
+            {
+                if (Num(o["fontWeight"]) is { } w && (int)w != baseWeight) r["fontWeight"] = Math.Clamp((int)Math.Round(w / 100) * 100, 100, 900);
+                if (o["italic"] is JsonValue iv && iv.TryGetValue<bool>(out var it) && it != baseItalic) r["italic"] = it;
+                var deco = Str(o["textDecoration"]) ?? baseDeco;
+                if (deco == "UNDERLINE") r["underline"] = true;
+                if (deco == "STRIKETHROUGH") r["strike"] = true;
+                if (Visible(o["fills"]).FirstOrDefault() is JsonObject fill && Str(fill["type"]) == "SOLID" && HexA(fill["color"], Num(fill["opacity"]) ?? 1) is var c && c != baseColor) r["color"] = c;
+                if (Str(o["hyperlink"]?["url"]) is { } url && Document.IsRunLink(url)) r["href"] = url;
+                if ((Num(o["fontSize"]) is { } size && size != Num(s["fontSize"])) || (Str(o["fontFamily"]) is { } fam && fam != Str(s["fontFamily"])))
+                    Warn("mixed-size", "Parts of a text in another size or font came across in the text's own size and font.");
+            }
+            else if (baseDeco is "UNDERLINE" or "STRIKETHROUGH") r[baseDeco == "UNDERLINE" ? "underline" : "strike"] = true;
+            return styles[id] = r.Count > 0 ? r : null;
+        }
+        JsonObject? BaseRun() => baseDeco == "UNDERLINE" ? new JsonObject { ["underline"] = true } : baseDeco == "STRIKETHROUGH" ? new JsonObject { ["strike"] = true } : null;
+        var runs = new JsonArray();
+        JsonObject? open = null;
+        string? openKey = null;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var id = i < per.Count ? (int)(Num(per[i]) ?? 0) : 0;
+            var st = id == 0 ? BaseRun() : StyleFor(id);
+            var key = st?.ToJsonString();
+            if (open != null && key == openKey) { open["end"] = i + 1; continue; }
+            open = null; openKey = null;
+            if (st == null) continue;
+            open = new JsonObject { ["start"] = i, ["end"] = i + 1 };
+            foreach (var (k, v) in st) open[k] = v?.DeepClone();
+            openKey = key;
+            runs.Add(open);
+        }
+        if (runs.Count is > 0 and <= 500) node["runs"] = runs;
     }
 
     private void Interaction(JsonObject node, JsonObject f)
     {
+        OverlaySettings(f);
         foreach (var i in ((f["interactions"] as JsonArray) ?? []).OfType<JsonObject>())
         {
             if (Str(i["trigger"]?["type"]) != "ON_CLICK") continue;
             foreach (var a in ((i["actions"] as JsonArray) ?? []).OfType<JsonObject>())
             {
-                if (Str(a["type"]) != "NODE" || Str(a["destinationId"]) is not { } dest || Str(a["navigation"]) is not (null or "NAVIGATE")) continue;
+                var type = Str(a["type"]);
+                if (type == "BACK") { node["onClick"] = new JsonObject { ["to"] = "", ["action"] = "back", ["transition"] = "instant" }; return; }
+                if (type == "CLOSE") { node["onClick"] = new JsonObject { ["to"] = "", ["action"] = "close", ["transition"] = "instant" }; return; }
+                if (type == "URL" && Str(a["url"]) is { } url && Document.IsPrototypeLink(url)) { node["onClick"] = new JsonObject { ["to"] = "", ["action"] = "url", ["url"] = url, ["transition"] = "instant" }; return; }
+                if (type != "NODE" || Str(a["destinationId"]) is not { } dest) continue;
+                var nav = Str(a["navigation"]);
+                if (nav is not (null or "NAVIGATE" or "OVERLAY" or "SWAP")) continue;
                 var t = a["transition"] as JsonObject;
-                node["onClick"] = new JsonObject
+                var click = new JsonObject
                 {
                     ["to"] = Id(dest),
                     ["transition"] = Transition(Str(t?["type"]), Str(t?["direction"])),
                     ["duration"] = (int)Math.Round((Num(t?["duration"]) ?? 0.3) * 1000),
                 };
+                if (nav is "OVERLAY" or "SWAP")
+                {
+                    click["action"] = "overlay";
+                    if (click["transition"]!.ToString() == "smart") click["transition"] = "dissolve";
+                    if (nav == "SWAP") Warn("swap", "Swapped overlays came across as overlays opened on top.");
+                }
+                node["onClick"] = click;
                 return;
             }
         }
@@ -510,9 +583,30 @@ public sealed class FigmaConverter
             node["onClick"] = new JsonObject { ["to"] = Id(legacy), ["transition"] = "dissolve", ["duration"] = (int)(Num(f["transitionDuration"]) ?? 300) };
     }
 
+    private readonly Dictionary<string, JsonObject> _overlays = [];
+
+    /// <summary>A frame's settings for when it's opened as an overlay: where it sits, the backdrop, whether a click outside closes it.</summary>
+    private void OverlaySettings(JsonObject f)
+    {
+        if (Str(f["id"]) is not { } fid || (f["overlayPositionType"] is null && f["overlayBackground"] is null && f["overlayBackgroundInteraction"] is null)) return;
+        var o = new JsonObject
+        {
+            ["position"] = Str(f["overlayPositionType"]) switch
+            {
+                "TOP_CENTER" or "TOP_LEFT" or "TOP_RIGHT" => "top",
+                "BOTTOM_CENTER" or "BOTTOM_LEFT" or "BOTTOM_RIGHT" => "bottom",
+                _ => "center",
+            },
+            ["closeOutside"] = Str(f["overlayBackgroundInteraction"]) == "CLOSE_ON_CLICK_OUTSIDE",
+        };
+        if (f["overlayBackground"] is JsonObject bg && Str(bg["type"]) == "SOLID_COLOR" && bg["color"] is JsonObject c) o["backdrop"] = HexA(c);
+        _overlays[Id(fid)] = o;
+    }
+
     private static string Transition(string? type, string? direction) => type switch
     {
         null or "INSTANT" => "instant",
+        "SMART_ANIMATE" => "smart",
         "MOVE_IN" or "PUSH" or "SLIDE_IN" or "MOVE_OUT" or "SLIDE_OUT" => direction switch { "RIGHT" => "slide-right", "TOP" => "slide-up", "BOTTOM" => "slide-down", _ => "slide-left" },
         _ => "dissolve",
     };
@@ -621,6 +715,20 @@ public sealed class FigmaConverter
     // ------------------------------------------------------------------------------------------------ helpers
     private static bool Rotated(JsonObject f) => Num(f["rotation"]) is { } r && Math.Abs(r) > 0.001;
     private static bool HasMask(JsonObject f) => Kids(f).Any(c => c["isMask"]?.GetValue<bool>() == true);
+
+    /// <summary>
+    /// Masks Atelier draws itself: rectangles, ellipses and vector layers used by their outline (an outline mask, or an alpha
+    /// mask painted in opaque solid colour), not rotated unless they turn into vectors. Luminance masks and see-through or
+    /// image masks keep the group a picture.
+    /// </summary>
+    private static bool MasksEditable(JsonObject f) => !Rotated(f) && Kids(f).Where(c => c["isMask"]?.GetValue<bool>() == true).All(m =>
+    {
+        var t = Str(m["type"]) ?? "";
+        if (!(t is "RECTANGLE" or "ELLIPSE" || VectorTypes.Contains(t))) return false;
+        if (Str(m["maskType"]) == "LUMINANCE") return false;
+        if (Str(m["maskType"]) != "VECTOR" && (Visible(m["fills"]).Any(p => Str(p["type"]) != "SOLID" || (Num(p["opacity"]) ?? 1) < 0.999 || (Num(p["color"]?["a"]) ?? 1) < 0.999) || (Num(m["opacity"]) ?? 1) < 0.999)) return false;
+        return !Rotated(m) || Turn(m) is not null;
+    });
     private static bool EllipseArc(JsonObject f) =>
         f["arcData"] is JsonObject a && (Math.Abs((Num(a["endingAngle"]) ?? 6.2832) - (Num(a["startingAngle"]) ?? 0) - 2 * Math.PI) > 0.01 || (Num(a["innerRadius"]) ?? 0) > 0);
 

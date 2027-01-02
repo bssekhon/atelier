@@ -1,12 +1,14 @@
 // Turns the node map into boxes with absolute positions and final sizes: components drawn through their instances
 // (with overrides), variables resolved for the modes in effect, auto layout, and text wrapped into lines.
+import { runsOf, segments, type RunStyle } from './runs';
 import type { DNode, Sizing } from './model';
 import { atBreakpoint, bpSets, Breakpoint, constrain } from './responsive';
 
 /** base: the node as stored, without a breakpoint view's overrides (a DocStore showing a breakpoint gives it). */
 export interface DocLike { get(id: string | undefined): DNode | undefined; children(id: string): DNode[]; base?(id: string): DNode | undefined }
 export interface Measurer { width(text: string, font: string): number }
-export interface TextLine { text: string; x: number; y: number; w: number }
+/** start: where the line begins in the layer's text (for its style runs). */
+export interface TextLine { text: string; x: number; y: number; w: number; start: number }
 
 export interface Box {
   /** The node's ID, or for a layer shown through an instance: the outermost instance's ID, "/", and the path inside it. */
@@ -32,6 +34,11 @@ export const DEFAULT_FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-
 
 export function fontOf(n: DNode) {
   return `${n.italic ? 'italic ' : ''}${n.fontWeight ?? 400} ${n.fontSize ?? 16}px ${n.fontFamily || DEFAULT_FONT}`;
+}
+
+/** A run's font: the layer's with the run's weight and slant. */
+export function runFont(n: DNode, r: RunStyle) {
+  return fontOf({ ...n, fontWeight: r.fontWeight ?? n.fontWeight, italic: r.italic ?? n.italic });
 }
 
 export function textSizing(n: DNode) { return n.textSize ?? 'auto-width'; }
@@ -224,26 +231,46 @@ export class Layout {
     const size = r.fontSize ?? 16;
     const lh = (r.lineHeight ?? 1.25) * size;
     const ls = r.letterSpacing ?? 0;
-    const width = (s: string) => this.m.width(s, font) + ls * s.length;
-    const lines: { text: string; w: number }[] = [];
-    for (const para of (r.text ?? '').split('\n')) {
-      if (!isFinite(wrapAt)) { lines.push({ text: para, w: width(para) }); continue; }
-      let line = '';
+    const all = r.text ?? '';
+    const runs = runsOf(r);
+    // A stretch's width, with each run's own weight and slant.
+    const width = (a: number, b: number) => {
+      if (b <= a) return 0;
+      if (!runs.length) return this.m.width(all.slice(a, b), font) + ls * (b - a);
+      let w = 0;
+      for (const p of segments(runs, a, b)) w += this.m.width(all.slice(p.a, p.b), p.run ? runFont(r, p.run) : font);
+      return w + ls * (b - a);
+    };
+    const lines: { text: string; w: number; start: number }[] = [];
+    const push = (a: number, b: number) => lines.push({ text: all.slice(a, b), w: width(a, b), start: a });
+    let at = 0;
+    for (const para of all.split('\n')) {
+      const p0 = at;
+      at += para.length + 1;
+      if (!isFinite(wrapAt)) { push(p0, p0 + para.length); continue; }
+      let ls0 = p0, le = p0;   // the line so far: [ls0, le)
+      let pos = p0;
       for (const word of para.split(/(\s+)/)) {
-        const tryLine = line + word;
-        if (width(tryLine) <= wrapAt || !line.trim()) {
-          if (width(tryLine) > wrapAt && !line.trim() && word.trim()) {
+        const ws = pos, we = pos + word.length;
+        pos = we;
+        if (!word) continue;
+        const blank = !all.slice(ls0, le).trim();
+        if (width(ls0, we) <= wrapAt || blank) {
+          if (width(ls0, we) > wrapAt && blank && word.trim()) {
             // A word longer than the line: break it.
-            let chunk = line;
-            for (const ch of word) { if (width(chunk + ch) > wrapAt && chunk) { lines.push({ text: chunk, w: width(chunk) }); chunk = ''; } chunk += ch; }
-            line = chunk;
-          } else line = tryLine;
+            let c0 = ls0;
+            for (let i = ws; i < we; i++) { if (width(c0, i + 1) > wrapAt && i > c0) { push(c0, i); c0 = i; } }
+            ls0 = c0; le = we;
+          } else le = we;
         } else {
-          lines.push({ text: line.trimEnd(), w: width(line.trimEnd()) });
-          line = word.trimStart();
+          let e = le;
+          while (e > ls0 && /\s/.test(all[e - 1])) e--;
+          push(ls0, e);
+          ls0 = ws; le = we;
+          while (ls0 < le && /\s/.test(all[ls0])) ls0++;
         }
       }
-      lines.push({ text: line, w: width(line) });
+      push(ls0, le);
     }
     return { lines, font, lh, width: Math.max(0, ...lines.map((l) => l.w)), height: lines.length * lh };
   }
@@ -258,7 +285,7 @@ export class Layout {
       const t = this.text(r, textSizing(r) === 'auto-width' ? Infinity : w);
       if (textSizing(r) !== 'fixed' && sizing(r, 'y') === 'hug') box.h = t.height;
       const align = r.textAlign ?? 'left';
-      box.lines = t.lines.map((l, i) => ({ text: l.text, w: l.w, y: y + i * t.lh, x: x + (align === 'center' ? (box.w - l.w) / 2 : align === 'right' ? box.w - l.w : 0) }));
+      box.lines = t.lines.map((l, i) => ({ text: l.text, w: l.w, start: l.start, y: y + i * t.lh, x: x + (align === 'center' ? (box.w - l.w) / 2 : align === 'right' ? box.w - l.w : 0) }));
       box.font = t.font;
       box.lineHeight = t.lh;
       return box;

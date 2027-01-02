@@ -4,6 +4,7 @@ import { Box, DocLike, Layout, hasLayout, sizing, textSizing, DEFAULT_FONT } fro
 import { blurOf, effectsCss, gradientCss, linearLine, shadowsOf, stopsOf } from './effects';
 import type { DNode } from './model';
 import { segsOf, toPathData, transformSegs } from './path';
+import { runCss, runsOf, segments } from './runs';
 
 export interface CodeFile { name: string; content: string }
 
@@ -68,6 +69,43 @@ function colorCss(color: string, opacity = 1) {
   const n = parseInt(m[1], 16);
   const a = (m[2] ? parseInt(m[2], 16) / 255 : 1) * opacity;
   return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${Math.round(a * 1000) / 1000})`;
+}
+
+// ------------------------------------------------------------------------------------------- masks
+/** Layers that are masks: not drawn; their outline clips the layers above them in the same parent, up to the next mask. */
+export const isMaskBox = (b: Box) => b.node.mask === true && b.node.visible !== false && ['rect', 'ellipse', 'vector', 'frame'].includes(b.node.type);
+
+/** The mask over a layer: the nearest mask below it among its siblings. */
+export function maskOf(b: Box, siblings: readonly Box[] | undefined = b.parent?.children): Box | null {
+  if (!siblings || isMaskBox(b)) return null;
+  const i = siblings.indexOf(b);
+  for (let j = i - 1; j >= 0; j--) if (isMaskBox(siblings[j])) return siblings[j];
+  return null;
+}
+
+/** A mask's outline as SVG path data, moved by (dx, dy). */
+export function maskPath(m: Box, dx: number, dy: number): string {
+  const n = m.node;
+  const x = m.x + dx, y = m.y + dy;
+  if (n.type === 'vector') {
+    const vw = n.vw || m.w || 1, vh = n.vh || m.h || 1;
+    return toPathData(transformSegs(segsOf(n.path), [m.w / vw, 0, 0, m.h / vh, x, y]));
+  }
+  if (n.type === 'ellipse') {
+    const rx = m.w / 2, ry = m.h / 2;
+    return `M${r(x)} ${r(y + ry)}A${r(rx)} ${r(ry)} 0 1 0 ${r(x + m.w)} ${r(y + ry)}A${r(rx)} ${r(ry)} 0 1 0 ${r(x)} ${r(y + ry)}Z`;
+  }
+  const k = Math.max(0, Math.min(n.radius ?? 0, m.w / 2, m.h / 2));
+  if (!k) return `M${r(x)} ${r(y)}H${r(x + m.w)}V${r(y + m.h)}H${r(x)}Z`;
+  return `M${r(x + k)} ${r(y)}H${r(x + m.w - k)}A${r(k)} ${r(k)} 0 0 1 ${r(x + m.w)} ${r(y + k)}V${r(y + m.h - k)}A${r(k)} ${r(k)} 0 0 1 ${r(x + m.w - k)} ${r(y + m.h)}H${r(x + k)}A${r(k)} ${r(k)} 0 0 1 ${r(x)} ${r(y + m.h - k)}V${r(y + k)}A${r(k)} ${r(k)} 0 0 1 ${r(x + k)} ${r(y)}Z`;
+}
+
+/** CSS clip-path for a masked layer, in the layer's own box. */
+export function maskCss(b: Box, siblings?: readonly Box[]): string | null {
+  const m = maskOf(b, siblings);
+  if (!m) return null;
+  const rule = m.node.type === 'vector' && m.node.fillRule === 'evenodd' ? 'evenodd, ' : '';
+  return `path(${rule}'${maskPath(m, -b.x, -b.y)}')`;
 }
 
 export function cssFor(doc: DocLike, b: Box, parent: Box | null): Record<string, string> {
@@ -149,6 +187,8 @@ export function cssFor(doc: DocLike, b: Box, parent: Box | null): Record<string,
     css['white-space'] = textSizing(n) === 'auto-width' ? 'pre' : 'pre-wrap';
   }
   if (n.type === 'image') { css['object-fit'] = n.fit === 'fit' ? 'contain' : 'cover'; css.display = n.visible === false ? 'none' : 'block'; }
+  const clip = parent ? maskCss(b, parent.children) : null;
+  if (clip) css['clip-path'] = clip;
   return css;
 }
 
@@ -200,20 +240,45 @@ function collectionsFor(doc: DocLike, varIds: Set<string>) {
   return [...ids].map((id) => doc.get(id)!).filter(Boolean);
 }
 
+// ------------------------------------------------------------------------------------------- mixed text styles
+/**
+ * A text layer's contents with its style runs: each run a span (or a link) with its own class, whose CSS is added to
+ * `rules`. `jsx` writes React's form. `href` decides what a run's link becomes (null: the run keeps its look, no link).
+ */
+export function textMarkup(n: DNode, cls: string, rules: string[] | null, jsx = false, href: (h: string) => string | null = (h) => esc(h)): string {
+  const text = n.text ?? '';
+  const runs = runsOf(n);
+  const lit = (t: string) => (jsx ? `{${JSON.stringify(t)}}` : esc(t));
+  if (!runs.length) return lit(text);
+  const seen = new Map<string, string>();
+  return segments(runs, 0, text.length).map((p) => {
+    const t = lit(text.slice(p.a, p.b));
+    if (!p.run) return t;
+    const css = runCss(n, p.run);
+    const key = JSON.stringify(css);
+    let rc = seen.get(key);
+    if (!rc) { rc = `${cls}-r${seen.size + 1}`; seen.set(key, rc); rules?.push(cssBlock(`.${rc}`, css)); }
+    const link = p.run.href ? href(p.run.href) : null;
+    const c = jsx ? `className="${rc}"` : `class="${rc}"`;
+    return link !== null ? `<a ${c} href="${link}">${t}</a>` : `<span ${c}>${t}</span>`;
+  }).join('');
+}
+
 // ------------------------------------------------------------------------------------------- HTML
 export function toHtml(doc: DocLike, root: Box, origin = location.origin): CodeFile[] {
   const names = new Names();
   const rules: string[] = [];
   const el = (b: Box, parent: Box | null, depth: number): string => {
+    if (isMaskBox(b)) return '';
     const cls = names.take(slug(b.node.name ?? b.node.type));
     rules.push(cssBlock(`.${cls}`, cssFor(doc, b, parent)));
     const pad = '  '.repeat(depth);
     const attrs = [`class="${cls}"`, ...modeAttrs(doc, b.node).map(([k, v]) => `${k}="${v}"`)].join(' ');
-    if (b.node.type === 'text') return `${pad}<p ${attrs}>${esc(b.node.text ?? '')}</p>`;
+    if (b.node.type === 'text') return `${pad}<p ${attrs}>${textMarkup(b.node, cls, rules)}</p>`;
     if (b.node.type === 'image') return `${pad}<img ${attrs} src="${origin}/api/assets/${b.node.assetId}" alt="${esc(b.node.name ?? '')}">`;
     if (b.node.type === 'vector') { rules.push(cssBlock(`.${cls}-p`, vectorPathCss(doc, b.node))); return `${pad}${vectorSvg(b.node, cls)}`; }
     if (!b.children.length) return `${pad}<div ${attrs}></div>`;
-    return `${pad}<div ${attrs}>\n${b.children.map((c) => el(c, b, depth + 1)).join('\n')}\n${pad}</div>`;
+    return `${pad}<div ${attrs}>\n${b.children.map((c) => el(c, b, depth + 1)).filter(Boolean).join('\n')}\n${pad}</div>`;
   };
   const body = el(root, null, 2);
   const toks = tokens(doc, collectionsFor(doc, usedVariables([root])));
@@ -254,6 +319,7 @@ export function toReact(doc: DocLike, L: Layout, root: Box, origin = location.or
 
   // Layers of a component refer to their text props; everything else is literal.
   const jsx = (b: Box, parent: Box | null, depth: number, inComp: { compId: string; info: { props: Map<string, { prop: string }> } } | null, isCompRoot = false): string => {
+    if (isMaskBox(b) && parent) return '';
     const pad = '  '.repeat(depth);
     const n = b.node;
     const cls = names.take(slug(n.name ?? n.type));
@@ -273,12 +339,12 @@ export function toReact(doc: DocLike, L: Layout, root: Box, origin = location.or
     if (n.type === 'text') {
       const raw = b.id.split('/').pop()!;
       const prop = inComp?.info.props.get(raw)?.prop;
-      return `${pad}<p ${className}${modeA}>${prop ? `{${prop}}` : `{${JSON.stringify(n.text ?? '')}}`}</p>`;
+      return `${pad}<p ${className}${modeA}>${prop ? `{${prop}}` : textMarkup(n, cls, rules, true)}</p>`;
     }
     if (n.type === 'image') return `${pad}<img ${className}${modeA} src="${origin}/api/assets/${n.assetId}" alt=${JSON.stringify(n.name ?? '')} />`;
     if (n.type === 'vector') { rules.push(cssBlock(`.${cls}-p`, vectorPathCss(doc, n))); return `${pad}${vectorSvg(n, cls, true)}`; }
     if (!b.children.length) return `${pad}<div ${className}${modeA} />`;
-    return `${pad}<div ${className}${modeA}>\n${b.children.map((c) => jsx(c, b, depth + 1, inComp)).join('\n')}\n${pad}</div>`;
+    return `${pad}<div ${className}${modeA}>\n${b.children.map((c) => jsx(c, b, depth + 1, inComp)).filter(Boolean).join('\n')}\n${pad}</div>`;
   };
 
   let main: string;
@@ -331,7 +397,16 @@ export function toSvg(root: Box, images: Record<string, string> = {}): string {
     };
     if (n.type === 'text') {
       const fill = paint('#000').slice(6, -1);
-      for (const l of b.lines ?? []) parts.push(`<text x="${r(l.x)}" y="${r(l.y + (b.lineHeight ?? 20) / 2)}" dominant-baseline="central" font-family="${esc(n.fontFamily || 'system-ui, sans-serif')}" font-size="${n.fontSize ?? 16}" font-weight="${n.fontWeight ?? 400}"${n.italic ? ' font-style="italic"' : ''}${n.letterSpacing ? ` letter-spacing="${n.letterSpacing}"` : ''} fill="${fill}"${n.fill?.opacity !== undefined ? ` fill-opacity="${n.fill.opacity}"` : ''} xml:space="preserve">${esc(l.text)}</text>`);
+      const runs = runsOf(n);
+      // Mixed styles: a tspan per run, with its weight, slant, colour and decoration.
+      const spans = (l: { text: string; start: number }) => !runs.length ? esc(l.text) : segments(runs, l.start, l.start + l.text.length).map((p) => {
+        const t = esc((n.text ?? '').slice(p.a, p.b));
+        const q = p.run;
+        if (!q) return t;
+        const deco = [q.underline && 'underline', q.strike && 'line-through'].filter(Boolean).join(' ');
+        return `<tspan${q.fontWeight !== undefined ? ` font-weight="${q.fontWeight}"` : ''}${q.italic !== undefined ? ` font-style="${q.italic ? 'italic' : 'normal'}"` : ''}${q.color ? ` fill="${q.color}"` : ''}${deco ? ` text-decoration="${deco}"` : ''}>${t}</tspan>`;
+      }).join('');
+      for (const l of b.lines ?? []) parts.push(`<text x="${r(l.x)}" y="${r(l.y + (b.lineHeight ?? 20) / 2)}" dominant-baseline="central" font-family="${esc(n.fontFamily || 'system-ui, sans-serif')}" font-size="${n.fontSize ?? 16}" font-weight="${n.fontWeight ?? 400}"${n.italic ? ' font-style="italic"' : ''}${n.letterSpacing ? ` letter-spacing="${n.letterSpacing}"` : ''} fill="${fill}"${n.fill?.opacity !== undefined ? ` fill-opacity="${n.fill.opacity}"` : ''} xml:space="preserve">${spans(l)}</text>`);
       return `<g${op}>${parts.join('')}</g>`;
     }
     if (n.type === 'vector') {
@@ -349,7 +424,21 @@ export function toSvg(root: Box, images: Record<string, string> = {}): string {
       parts.push(`<image href="${images[n.assetId] ?? `/api/assets/${n.assetId}`}" x="${r(b.x)}" y="${r(b.y)}" width="${r(b.w)}" height="${r(b.h)}" preserveAspectRatio="${n.fit === 'fit' ? 'xMidYMid meet' : 'xMidYMid slice'}" clip-path="url(#${id})"/>`);
     }
     if (b.children.length) {
-      let inner = b.children.map(el).join('');
+      // Masked layers: grouped under the mask before them, clipped by its outline.
+      let inner = '';
+      let group: { id: string; parts: string[] } | null = null;
+      const flush = () => { if (group) inner += `<g clip-path="url(#${group.id})">${group.parts.join('')}</g>`; group = null; };
+      for (const c of b.children) {
+        if (isMaskBox(c)) {
+          flush();
+          const id = `mask${++clipN}`;
+          defs.push(`<clipPath id="${id}"><path d="${maskPath(c, 0, 0)}"${c.node.type === 'vector' && c.node.fillRule === 'evenodd' ? ' clip-rule="evenodd"' : ''}/></clipPath>`);
+          group = { id, parts: [] };
+          continue;
+        }
+        if (group) (group as { parts: string[] }).parts.push(el(c)); else inner += el(c);
+      }
+      flush();
       if (n.clip) { const id = `clip${++clipN}`; defs.push(`<clipPath id="${id}">${shape(b, '')}</clipPath>`); inner = `<g clip-path="url(#${id})">${inner}</g>`; }
       parts.push(inner);
     }

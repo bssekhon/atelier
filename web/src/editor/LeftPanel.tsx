@@ -146,7 +146,7 @@ function Layers({ ctl }: { ctl: EditorCtl }) {
           onClick={(e) => click(e, n.id)} onDoubleClick={() => ctl.canEdit && setRenaming(n.id)}
           onMouseEnter={() => { ctl.hover = n.id; ctl.redraw(); }} onMouseLeave={() => { ctl.hover = null; ctl.redraw(); }}>
           {kids.length ? <button className="caret" aria-label={isOpen ? 'Collapse' : 'Expand'} onClick={(e) => { e.stopPropagation(); toggle(n.id); }}>{isOpen ? '▾' : '▸'}</button> : <span className="caret" />}
-          <span className="layer-icon" aria-hidden>{n.type === 'frame' && (n.layout === 'row' || n.layout === 'column') ? (n.layout === 'row' ? '⫼' : '☰') : ICON[n.type]}</span>
+          <span className="layer-icon" aria-hidden>{n.mask === true ? '◐' : n.type === 'frame' && (n.layout === 'row' || n.layout === 'column') ? (n.layout === 'row' ? '⫼' : '☰') : ICON[n.type]}</span>
           {renaming === n.id ? <Rename value={n.name ?? ''} onDone={(v) => { setRenaming(null); if (v && v !== n.name) ctl.setProps([n.id], { name: v }); }} /> : <span className="layer-name">{n.name || n.type}</span>}
           {ctl.canEdit && <>
             <button className={'icon tiny' + (n.locked ? '' : ' hover-only')} title={n.locked ? 'Unlock' : 'Lock'} aria-label={n.locked ? `Unlock ${n.name}` : `Lock ${n.name}`} onClick={(e) => { e.stopPropagation(); ctl.setProps([n.id], { locked: n.locked ? null : true }); }}>{n.locked ? '🔒' : '🔓'}</button>

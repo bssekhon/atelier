@@ -40,11 +40,15 @@ public sealed class DesignAssistant(RoomManager rooms, IAtelierStore store, IHtt
           align "start"|"center"|"end". Children of an auto layout frame are placed by it (don't give them x/y); their sizeX/sizeY is
           "fixed" (w/h), "hug" (fit content) or "fill" (share the space). absolute: true takes a child out of the flow.
         - text: text, fontSize, fontWeight (400, 600, 700…), fontFamily (CSS, e.g. "\"Inter\", system-ui"), italic, lineHeight (multiple,
-          e.g. 1.4), letterSpacing (px), textAlign "left"|"center"|"right", textSize "auto-width"|"auto-height"|"fixed", fill for its colour
+          e.g. 1.4), letterSpacing (px), textAlign "left"|"center"|"right", textSize "auto-width"|"auto-height"|"fixed", fill for its colour;
+          runs [{start, end, fontWeight?, italic?, underline?, strike?, color? "#rrggbb", href?}] style parts of the text (character offsets)
+        - mask: true on a rect, ellipse, vector or frame: it isn't drawn, and its outline clips the layers above it in the same parent
         - image: fit "fill"|"fit" (you can't add pictures; leave them for the designer)
         - vars: bind props to variables: {"fill": "<variable id>", "stroke": …, "fontSize": …, "gap": …, "radius": …}
-        - onClick {to: "<frame id>", transition "instant"|"dissolve"|"slide-left"|"slide-right", duration ms} for prototypes
-        - description (components), cmsName / cmsType "text"|"multiline"|"none" (content fields of layers inside components)
+        - onClick {to: "<frame id>", transition "instant"|"dissolve"|"smart"|"slide-left"|"slide-right"|"slide-up"|"slide-down", duration ms,
+          action? "overlay" (with position "center"|"top"|"bottom"|"left"|"right", closeOutside, backdrop "#rrggbbaa") | "back" | "close" |
+          "url" (with url "https://…", to "")} for prototypes
+        - description (components), cmsName / cmsType "text"|"multiline"|"rich"|"none" (content fields of layers inside components)
 
         Edits (in order; later edits can use the refs of earlier ones):
         - {action "create", ref "new-1", type, parent "<id or ref>", after "<sibling id or ref>"|"start" (default: last), props {…}}

@@ -68,6 +68,73 @@ public class FigmaTests
     private static JsonObject N(FigmaConversion c, string figmaId) => c.Nodes.Single(n => n["id"]!.ToString() == FigmaConverter.Id(figmaId));
 
     [Fact]
+    public void Mixed_text_styles_masks_and_overlays_come_across()
+    {
+        var black = """{ "type": "SOLID", "color": { "r": 0, "g": 0, "b": 0, "a": 1 } }""";
+        var file = (JsonObject)JsonNode.Parse($$"""
+            { "name": "Mixed", "version": "1", "document": { "id": "0:0", "type": "DOCUMENT", "children": [
+              { "id": "0:1", "type": "CANVAS", "name": "Page", "children": [
+                { "id": "6:1", "type": "FRAME", "name": "Home", "absoluteBoundingBox": { "x": 0, "y": 0, "width": 400, "height": 300 }, "fills": [],
+                  "children": [
+                    { "id": "6:2", "type": "TEXT", "name": "Body", "characters": "Read the guide now", "absoluteBoundingBox": { "x": 0, "y": 0, "width": 200, "height": 20 },
+                      "style": { "fontFamily": "Inter", "fontSize": 16, "fontWeight": 400 }, "fills": [ {{black}} ],
+                      "characterStyleOverrides": [0,0,0,0,0,0,0,0,0,1,1,1,1,1,0,2,2,2],
+                      "styleOverrideTable": {
+                        "1": { "fontWeight": 700, "hyperlink": { "type": "URL", "url": "https://example.com/guide" } },
+                        "2": { "italic": true, "textDecoration": "UNDERLINE", "fills": [ { "type": "SOLID", "color": { "r": 1, "g": 0, "b": 0, "a": 1 } } ] } } },
+                    { "id": "6:3", "type": "GROUP", "name": "Avatar", "absoluteBoundingBox": { "x": 0, "y": 100, "width": 80, "height": 80 },
+                      "children": [
+                        { "id": "6:4", "type": "ELLIPSE", "name": "Circle", "isMask": true, "maskType": "ALPHA", "absoluteBoundingBox": { "x": 0, "y": 100, "width": 80, "height": 80 }, "fills": [ {{black}} ] },
+                        { "id": "6:5", "type": "RECTANGLE", "name": "Photo", "absoluteBoundingBox": { "x": 0, "y": 100, "width": 80, "height": 80 }, "fills": [ {{black}} ] } ] },
+                    { "id": "6:6", "type": "RECTANGLE", "name": "Menu button", "absoluteBoundingBox": { "x": 300, "y": 0, "width": 40, "height": 40 }, "fills": [ {{black}} ],
+                      "interactions": [ { "trigger": { "type": "ON_CLICK" }, "actions": [ { "type": "NODE", "destinationId": "6:9", "navigation": "OVERLAY", "transition": { "type": "MOVE_IN", "direction": "TOP", "duration": 0.2 } } ] } ] },
+                    { "id": "6:7", "type": "RECTANGLE", "name": "Next", "absoluteBoundingBox": { "x": 300, "y": 100, "width": 40, "height": 40 }, "fills": [ {{black}} ],
+                      "interactions": [ { "trigger": { "type": "ON_CLICK" }, "actions": [ { "type": "NODE", "destinationId": "6:10", "navigation": "NAVIGATE", "transition": { "type": "SMART_ANIMATE", "duration": 0.4 } } ] } ] },
+                    { "id": "6:8", "type": "RECTANGLE", "name": "Docs", "absoluteBoundingBox": { "x": 300, "y": 200, "width": 40, "height": 40 }, "fills": [ {{black}} ],
+                      "interactions": [ { "trigger": { "type": "ON_CLICK" }, "actions": [ { "type": "URL", "url": "https://example.com/docs" } ] } ] } ] },
+                { "id": "6:9", "type": "FRAME", "name": "Menu", "absoluteBoundingBox": { "x": 500, "y": 0, "width": 200, "height": 300 }, "fills": [],
+                  "overlayPositionType": "TOP_RIGHT", "overlayBackgroundInteraction": "CLOSE_ON_CLICK_OUTSIDE",
+                  "overlayBackground": { "type": "SOLID_COLOR", "color": { "r": 0, "g": 0, "b": 0, "a": 0.4 } },
+                  "children": [ { "id": "6:11", "type": "RECTANGLE", "name": "Close", "absoluteBoundingBox": { "x": 660, "y": 0, "width": 40, "height": 40 }, "fills": [ {{black}} ],
+                    "interactions": [ { "trigger": { "type": "ON_CLICK" }, "actions": [ { "type": "CLOSE" } ] } ] } ] },
+                { "id": "6:10", "type": "FRAME", "name": "Second", "absoluteBoundingBox": { "x": 800, "y": 0, "width": 400, "height": 300 }, "fills": [] }
+              ] } ] } }
+            """)!;
+        var c = new FigmaConverter().Convert(file, null);
+
+        // Part bold with a link, part italic, underlined and red: runs over the characters.
+        var runs = N(c, "6:2")["runs"]!.AsArray();
+        Assert.Equal(2, runs.Count);
+        Assert.Equal((9, 14, 700, "https://example.com/guide"), (runs[0]!["start"]!.GetValue<int>(), runs[0]!["end"]!.GetValue<int>(), runs[0]!["fontWeight"]!.GetValue<int>(), runs[0]!["href"]!.ToString()));
+        Assert.Equal((15, 18, true, true, "#ff0000"), (runs[1]!["start"]!.GetValue<int>(), runs[1]!["end"]!.GetValue<int>(), runs[1]!["italic"]!.GetValue<bool>(), runs[1]!["underline"]!.GetValue<bool>(), runs[1]!["color"]!.ToString()));
+        Assert.DoesNotContain(c.Warnings, w => w.Contains("mixed", StringComparison.OrdinalIgnoreCase));
+
+        // An outline mask stays a shape: the group is editable, not a picture.
+        Assert.NotEqual("image", N(c, "6:3")["type"]!.ToString());
+        Assert.True(N(c, "6:4")["mask"]!.GetValue<bool>());
+        Assert.Equal("rect", N(c, "6:5")["type"]!.ToString());
+
+        // An overlay opened from the top, placed and closed as its frame says; close, smart animate and a web address.
+        var menu = N(c, "6:6")["onClick"]!;
+        Assert.Equal(("overlay", "slide-up", 200, "top", true, "#00000066"), (menu["action"]!.ToString(), menu["transition"]!.ToString(), menu["duration"]!.GetValue<int>(), menu["position"]!.ToString(), menu["closeOutside"]!.GetValue<bool>(), menu["backdrop"]!.ToString()));
+        Assert.Equal(FigmaConverter.Id("6:9"), menu["to"]!.ToString());
+        Assert.Equal("close", N(c, "6:11")["onClick"]!["action"]!.ToString());
+        Assert.Equal("smart", N(c, "6:7")["onClick"]!["transition"]!.ToString());
+        Assert.Equal(("url", "https://example.com/docs"), (N(c, "6:8")["onClick"]!["action"]!.ToString(), N(c, "6:8")["onClick"]!["url"]!.ToString()));
+
+        // All of it is a valid document.
+        var d = Document.CreateNew("T");
+        var ops = new JsonArray();
+        foreach (var n in c.Nodes.Where(n => n["type"]!.ToString() != "page" && n["parent"]!.ToString() != "root"))
+        {
+            var node = (JsonObject)n.DeepClone();
+            if (c.Nodes.First(p => p["id"]!.ToString() == node["parent"]!.ToString())["type"]!.ToString() == "page") node["parent"] = "page-1";
+            ops.Add(new JsonObject { ["op"] = "create", ["node"] = node });
+        }
+        d.Apply(ops);
+    }
+
+    [Fact]
     public void Vector_layers_become_editable_vectors_from_their_outlines()
     {
         var black = """{ "type": "SOLID", "color": { "r": 0, "g": 0, "b": 0, "a": 1 } }""";

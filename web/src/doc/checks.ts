@@ -89,7 +89,7 @@ function backdrop(b: Box, page: DNode): number[] | null | undefined {
     const i = p.children.indexOf(child);
     for (let k = i - 1; k >= 0; k--) {
       const s = p.children[k];
-      if (s.node.visible === false || s.node.type === 'text' || !overlaps(s, b)) continue;
+      if (s.node.visible === false || s.node.mask === true || s.node.type === 'text' || !overlaps(s, b)) continue;
       const r = solid(s);
       if (r !== undefined) return r;
     }

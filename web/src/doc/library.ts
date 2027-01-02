@@ -1,10 +1,11 @@
 // The published library: what programs (Keystone CMS over MCP) read. Each component becomes HTML with content slots plus
 // CSS, and the file's variables become design tokens. Built from the same layout and CSS as Code export.
 import { Box, DocLike, hasLayout, sizing } from './layout';
-import { cssBlock, cssFor, cssVarName, esc, Names, slug, tokens, vectorPathCss, vectorSvg } from './export';
+import { cssBlock, cssFor, cssVarName, esc, isMaskBox, Names, slug, textMarkup, tokens, vectorPathCss, vectorSvg } from './export';
+import { runsOf, segments } from './runs';
 import type { DNode } from './model';
 
-export type FieldType = 'text' | 'multiline' | 'image' | 'link' | 'list';
+export type FieldType = 'text' | 'multiline' | 'rich' | 'image' | 'link' | 'list';
 
 export interface LibraryField {
   /** Used in the slots: {{text:key}}, {{src:key}} / {{alt:key}}, {{href:key}}. Letters, digits and dashes. */
@@ -62,7 +63,9 @@ export function isLink(n: DNode, doc: DocLike): boolean {
 /** Content fields of text layers: text, or multi-line for long or multi-line texts; "none" keeps the design's text. */
 export function textFieldType(n: DNode): FieldType | null {
   if (n.cmsType === 'none') return null;
-  if (n.cmsType === 'multiline' || n.cmsType === 'text') return n.cmsType;
+  if (n.cmsType === 'multiline' || n.cmsType === 'text' || n.cmsType === 'rich') return n.cmsType;
+  // Mixed styles: a rich text field, so authors keep the bold, italics and links.
+  if (runsOf(n).length) return 'rich';
   const t = n.text ?? '';
   return t.includes('\n') || t.length > 80 ? 'multiline' : 'text';
 }
@@ -89,7 +92,7 @@ export function buildComponent(doc: DocLike, root: Box): LibraryComponent {
 
   const el = (b: Box, parent: Box | null, depth: number): string => {
     const n = b.node;
-    if (n.visible === false) return '';
+    if (n.visible === false || (parent && isMaskBox(b))) return '';
     const cls = dry ? 'x' : parent ? classes.take(`${base}__${slug(n.name ?? n.type)}`) : base;
     const css = cssFor(doc, b, parent);
     if (!parent) {
@@ -108,7 +111,15 @@ export function buildComponent(doc: DocLike, root: Box): LibraryComponent {
     const tag = link ? 'a' : n.type === 'text' ? 'p' : 'div';
     if (n.type === 'text') {
       const type = textFieldType(n);
-      const inner = type ? `{{text:${field(n, type, n.text ?? '')}}}` : esc(n.text ?? '');
+      if (type === 'rich') {
+        // The field's HTML is the CMS's rich text (bold, italics, underline, strike-through, links; colours stay in the
+        // design only). Its paragraphs sit in the layer without the browser's margins.
+        if (!dry) rules.push(cssBlock(`.${cls} *`, { margin: '0', color: 'inherit', 'font-size': 'inherit', 'line-height': 'inherit' }));
+        const t = link ? 'span' : 'div';
+        return `${pad}<${link ? 'a' : t} ${attrs.join(' ')}>{{rich:${field(n, 'rich', richHtml(n))}}}</${link ? 'a' : t}>`;
+      }
+      // A fixed text keeps its mixed styles as spans (a link in it becomes a link field).
+      const inner = type ? `{{text:${field(n, type, n.text ?? '')}}}` : textMarkup(n, cls, dry ? null : rules, false, link ? () => null : (h) => `{{href:${field(n, 'link', h, ' link')}}}`);
       return `${pad}<${tag} ${attrs.join(' ')}>${inner}</${tag}>`;
     }
     if (n.type === 'image') {
@@ -267,4 +278,22 @@ function mergeBreakpoints(lists: NonNullable<LibraryComponent['breakpoints']>[])
   const out = new Map<string, NonNullable<LibraryComponent['breakpoints']>[number]>();
   for (const l of lists) for (const b of l) { const cur = out.get(b.id); out.set(b.id, cur ? { ...cur, css: cur.css + '\n' + b.css } : { ...b }); }
   return [...out.values()];
+}
+
+/** A text layer as the CMS's rich text: its runs as strong, em, u, s and links; new lines as line breaks. */
+export function richHtml(n: DNode): string {
+  const text = n.text ?? '';
+  const base = n.fontWeight ?? 400;
+  const br = (t: string) => esc(t).replace(/\n/g, '<br>');
+  return segments(runsOf(n), 0, text.length).map((p) => {
+    let t = br(text.slice(p.a, p.b));
+    const r = p.run;
+    if (!r) return t;
+    if (r.strike) t = `<s>${t}</s>`;
+    if (r.underline) t = `<u>${t}</u>`;
+    if (r.italic && !n.italic) t = `<em>${t}</em>`;
+    if ((r.fontWeight ?? base) >= 600 && base < 600) t = `<strong>${t}</strong>`;
+    if (r.href) t = `<a href="${esc(r.href)}">${t}</a>`;
+    return t;
+  }).join('');
 }

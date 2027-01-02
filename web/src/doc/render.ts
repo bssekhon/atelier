@@ -1,7 +1,8 @@
 // Draws laid-out boxes on a 2D canvas (the editor, thumbnails, PNG export and the present view all use this).
 import { fontsRevision } from './fonts';
 import { assetUrl } from '../api';
-import type { Box } from './layout';
+import { runFont, type Box } from './layout';
+import { runsOf, segments } from './runs';
 import { BLEND_MODES, blurOf, canvasPaint, shadowsOf } from './effects';
 import { segsOf, tracePath } from './path';
 
@@ -63,7 +64,26 @@ function inflate(b: Box, d: number): Box {
 }
 
 export function drawBoxes(ctx: CanvasRenderingContext2D, boxes: Box[], o: DrawOptions) {
-  for (const b of boxes) drawBox(ctx, b, o);
+  // A mask isn't drawn: its shape clips the layers above it in the same parent (up to the next mask).
+  let open = 0;
+  for (const b of boxes) {
+    if (isMask(b)) {
+      // Each mask starts again: the layers above it are clipped by it alone.
+      if (open) { ctx.restore(); open--; }
+      ctx.save();
+      open++;
+      shapePath(ctx, b);
+      ctx.clip(b.node.type === 'vector' && b.node.fillRule === 'evenodd' ? 'evenodd' : 'nonzero');
+      continue;
+    }
+    drawBox(ctx, b, o);
+  }
+  while (open--) ctx.restore();
+}
+
+/** Layers that can be a mask: shapes (rectangles, ellipses, vectors) and frames, by their outline. */
+export function isMask(b: Box) {
+  return b.node.mask === true && b.node.visible !== false && ['rect', 'ellipse', 'vector', 'frame'].includes(b.node.type);
 }
 
 const scaleOf = (ctx: CanvasRenderingContext2D) => { const m = ctx.getTransform(); return Math.hypot(m.a, m.b) || 1; };
@@ -86,18 +106,44 @@ function drawBox(ctx: CanvasRenderingContext2D, b: Box, o: DrawOptions) {
       ctx.textAlign = 'left';
       if ('letterSpacing' in ctx) (ctx as unknown as { letterSpacing: string }).letterSpacing = `${n.letterSpacing ?? 0}px`;
       ctx.globalAlpha *= n.fill?.opacity ?? 1;
-      const text = () => { for (const l of b.lines!) ctx.fillText(l.text, l.x, l.y + b.lineHeight! / 2); };
+      const runs = runsOf(n);
+      const all = n.text ?? '';
+      const ls = n.letterSpacing ?? 0;
+      // Mixed styles: each piece of a line in its run's font and colour, with its underline or strike-through.
+      const text = (paint?: string | CanvasGradient | CanvasPattern, shadow = false) => {
+        for (const l of b.lines!) {
+          const mid = l.y + b.lineHeight! / 2;
+          if (!runs.length) { ctx.fillText(l.text, l.x, mid); continue; }
+          let x = l.x;
+          for (const p of segments(runs, l.start, l.start + l.text.length)) {
+            const piece = all.slice(p.a, p.b);
+            const f = p.run ? runFont(n, p.run) : b.font!;
+            ctx.font = f;
+            const w = canvasMeasurer.width(piece, f) + ls * piece.length;
+            ctx.save();
+            if (!shadow && p.run?.color) ctx.fillStyle = p.run.color;
+            else if (paint) ctx.fillStyle = paint;
+            ctx.fillText(piece, x, mid);
+            const size = n.fontSize ?? 16, t = Math.max(1, size / 14);
+            if (p.run?.underline) ctx.fillRect(x, mid + size * 0.38, w - ls, t);
+            if (p.run?.strike) ctx.fillRect(x, mid - t / 2 + size * 0.02, w - ls, t);
+            ctx.restore();
+            x += w;
+          }
+          ctx.font = b.font!;
+        }
+      };
       for (const e of [...shadowsOf(n, 'drop')].reverse()) {
         ctx.save();
         setShadow(ctx, e, OFF);
         ctx.translate(-OFF / scaleOf(ctx), 0);
         ctx.fillStyle = '#000';
-        text();
+        text(undefined, true);
         ctx.restore();
       }
       ctx.save();
       ctx.fillStyle = n.fill ? canvasPaint(ctx, n.fill, b) : '#000000';
-      text();
+      text(ctx.fillStyle);
       ctx.restore();
     }
     ctx.restore();
@@ -181,7 +227,7 @@ function drawBox(ctx: CanvasRenderingContext2D, b: Box, o: DrawOptions) {
   if (b.children.length) {
     ctx.save();
     if (n.clip) { shapePath(ctx, b); ctx.clip(); }
-    for (const c of b.children) drawBox(ctx, c, o);
+    drawBoxes(ctx, b.children, o);
     ctx.restore();
   }
   if (n.type === 'vector' && n.stroke && n.stroke.width > 0) {

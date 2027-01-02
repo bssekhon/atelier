@@ -213,14 +213,63 @@ public sealed partial class Document
             // A vector's outline: SVG path data only (drawn by the editor and put into published markup as is).
             if (k == "path" && v != null && (v is not JsonValue pv || !pv.TryGetValue<string>(out var d) || !PathPattern().IsMatch(d)))
                 throw new DocumentException("A vector's path is SVG path data (commands, numbers, spaces and commas).");
+            if (k == "runs") CheckRuns(v);
+            if (k == "onClick") CheckInteraction(v);
             // An instance can give a vector inside it another outline: the same rule applies to that override.
             if (k == "overrides" && v is JsonObject ov)
                 foreach (var (_, o) in ov)
+                {
                     if (o is JsonObject oo && oo["path"] is { } op && (op is not JsonValue opv || !opv.TryGetValue<string>(out var od) || !PathPattern().IsMatch(od)))
                         throw new DocumentException("A vector's path is SVG path data (commands, numbers, spaces and commas).");
+                    if (o is JsonObject or2 && or2.ContainsKey("runs")) CheckRuns(or2["runs"]);
+                    if (o is JsonObject oc && oc.ContainsKey("onClick")) CheckInteraction(oc["onClick"]);
+                }
         }
     }
 
+    private static readonly string[] RunKeys = ["start", "end", "fontWeight", "italic", "underline", "strike", "color", "href"];
+
+    /// <summary>
+    /// Mixed text styles: up to 500 runs of whole-number offsets, each with a weight, slant, decoration, colour (#rrggbb[aa])
+    /// or link (web, mail or phone address, or a path on the site) — the same rule as checkRuns in the editor. Colours and
+    /// links reach published markup, so nothing else gets in.
+    /// </summary>
+    private static void CheckRuns(JsonNode? v)
+    {
+        if (v is null) return;
+        if (v is not JsonArray a || a.Count > 500) throw new DocumentException("Text styles are a list of up to 500 runs.");
+        foreach (var r in a)
+        {
+            if (r is not JsonObject o) throw new DocumentException("A text style run is an object.");
+            // Numbers read from their JSON text, whether they came from a client or were made here as ints.
+            int? Int(string k) => o[k] is JsonValue jv && jv.GetValueKind() == JsonValueKind.Number && double.TryParse(jv.ToJsonString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) && d == Math.Floor(d) && Math.Abs(d) < 1e9 ? (int)d : null;
+            if (Int("start") is not { } s || Int("end") is not { } e || s < 0 || e <= s) throw new DocumentException("A text style run has a start before its end.");
+            foreach (var (k, _) in o) if (!RunKeys.Contains(k)) throw new DocumentException($"A text style run can't have {k}.");
+            if (o.ContainsKey("fontWeight") && Int("fontWeight") is not (>= 100 and <= 900)) throw new DocumentException("A run's weight is 100–900.");
+            foreach (var k in new[] { "italic", "underline", "strike" })
+                if (o.ContainsKey(k) && (o[k] is not JsonValue b || !b.TryGetValue<bool>(out _))) throw new DocumentException($"A run's {k} is true or false.");
+            if (o.ContainsKey("color") && (o["color"] is not JsonValue c || !c.TryGetValue<string>(out var cs) || !ColorPattern().IsMatch(cs))) throw new DocumentException("A run's colour is #rrggbb or #rrggbbaa.");
+            if (o.ContainsKey("href") && (o["href"] is not JsonValue h || !h.TryGetValue<string>(out var hs) || !HrefPattern().IsMatch(hs))) throw new DocumentException("A run's link is a web or mail address, a phone number, or a path on the site.");
+        }
+    }
+
+    /// <summary>A prototype click: a web address to open must be http(s), mail or phone; a backdrop is a colour.</summary>
+    private static void CheckInteraction(JsonNode? v)
+    {
+        if (v is null) return;
+        if (v is not JsonObject o) throw new DocumentException("onClick is an object.");
+        if (o["url"] is { } u && (u is not JsonValue uv || !uv.TryGetValue<string>(out var us) || !LinkPattern().IsMatch(us))) throw new DocumentException("A prototype link opens a web or mail address or a phone number.");
+        if (o["backdrop"] is { } bd && (bd is not JsonValue bv || !bv.TryGetValue<string>(out var bs) || !ColorPattern().IsMatch(bs))) throw new DocumentException("An overlay's backdrop is #rrggbb or #rrggbbaa.");
+    }
+
+    /// <summary>True for a link a text run may carry (see <see cref="CheckRuns"/>).</summary>
+    public static bool IsRunLink(string href) => HrefPattern().IsMatch(href);
+    /// <summary>True for a web address a prototype may open.</summary>
+    public static bool IsPrototypeLink(string url) => LinkPattern().IsMatch(url);
+
+    [GeneratedRegex("^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$")] private static partial Regex ColorPattern();
+    [GeneratedRegex(@"^(https?://[^\s""'<>\\]{1,1990}|mailto:[^\s""'<>\\]{1,200}|tel:[0-9+() .-]{1,40}|/[^\s""'<>\\]{0,1990}|#[A-Za-z0-9_-]{0,100})$")] private static partial Regex HrefPattern();
+    [GeneratedRegex(@"^(https?://[^\s""'<>\\]{1,1990}|mailto:[^\s""'<>\\]{1,200}|tel:[0-9+() .-]{1,40})$")] private static partial Regex LinkPattern();
     [GeneratedRegex("^[A-Za-z0-9:_-]{1,64}$")] private static partial Regex IdPattern();
     [GeneratedRegex(@"^[MmLlHhVvCcSsQqTtAaZz0-9eE.,+\-\s]*$")] public static partial Regex PathPattern();
     [GeneratedRegex("^[0-9A-Za-z]{1,200}$")] private static partial Regex KeyPattern();

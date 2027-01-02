@@ -1,7 +1,9 @@
+import { checkRuns, type TextRun } from './runs';
+
 // The document model: a flat map of nodes, each with a parent and a fractional key. The same rules as the server's Document.
 export type NodeType = 'root' | 'page' | 'frame' | 'rect' | 'ellipse' | 'vector' | 'text' | 'image' | 'component' | 'instance' | 'collection' | 'variable' | 'site';
 export type Sizing = 'fixed' | 'hug' | 'fill';
-export type Transition = 'instant' | 'dissolve' | 'slide-left' | 'slide-right' | 'slide-up' | 'slide-down';
+export type Transition = 'instant' | 'dissolve' | 'slide-left' | 'slide-right' | 'slide-up' | 'slide-down' | 'smart';
 
 /** A solid colour, or a gradient (then `color` is its first stop, for anything that only understands one colour). */
 export interface Paint { color: string; opacity?: number; gradient?: Gradient | null }
@@ -13,7 +15,16 @@ export type Effect =
   | { type: 'layer-blur' | 'bg-blur'; radius: number; hidden?: boolean };
 export interface Stroke { color: string; width: number }
 export interface Shadow { x: number; y: number; blur: number; color: string }
-export interface Interaction { to: string; transition: Transition; duration?: number }
+/**
+ * What a click does in the presentation: go to a frame (navigate), open one over the current frame (overlay: where it sits,
+ * whether a click outside closes it, the backdrop colour), go back, close the top overlay, or open a web address.
+ */
+export type InteractionAction = 'navigate' | 'overlay' | 'back' | 'close' | 'url';
+export type OverlayPosition = 'center' | 'top' | 'bottom' | 'left' | 'right';
+export interface Interaction {
+  to: string; transition: Transition; duration?: number;
+  action?: InteractionAction; position?: OverlayPosition; closeOutside?: boolean; backdrop?: string; url?: string;
+}
 export interface Mode { id: string; name: string }
 
 /** Every property is optional; readers use the defaults in `defaults`. */
@@ -23,6 +34,8 @@ export interface DNode {
   x?: number; y?: number; w?: number; h?: number;
   rotation?: number; opacity?: number; visible?: boolean; locked?: boolean;
   fill?: Paint | null; stroke?: Stroke | null; radius?: number; shadow?: Shadow | null; clip?: boolean;
+  // a mask: this shape clips the layers above it in the same parent (its own paint isn't drawn)
+  mask?: boolean;
   // effects replace `shadow` once set (older files keep their one shadow there); blend: a CSS mix-blend-mode
   effects?: Effect[] | null; blend?: string | null;
   // auto layout (frame, component, instance)
@@ -31,7 +44,7 @@ export interface DNode {
   // a layer's own sizing inside an auto layout parent (hug also applies to auto layout frames anywhere)
   sizeX?: Sizing; sizeY?: Sizing; absolute?: boolean;
   // text
-  text?: string; fontSize?: number; fontWeight?: number; fontFamily?: string; italic?: boolean; lineHeight?: number; letterSpacing?: number;
+  text?: string; runs?: TextRun[] | null; fontSize?: number; fontWeight?: number; fontFamily?: string; italic?: boolean; lineHeight?: number; letterSpacing?: number;
   textAlign?: 'left' | 'center' | 'right'; textSize?: 'auto-width' | 'auto-height' | 'fixed';
   // image
   assetId?: string; fit?: 'fill' | 'fit';
@@ -48,7 +61,7 @@ export interface DNode {
   // prototyping
   onClick?: Interaction | null; startFrame?: string;
   // content fields for the published library (layers inside components)
-  cmsName?: string; cmsType?: 'text' | 'multiline' | 'none'; cmsLink?: boolean;
+  cmsName?: string; cmsType?: 'text' | 'multiline' | 'rich' | 'none'; cmsLink?: boolean;
   // patterns for the published library: a frame repeated for each item (its first child is the item), a slot where authors
   // place components, a component's variant set and name, and suggestions the designer turned down (pattern kinds)
   cmsList?: boolean; cmsSlot?: boolean; variantSet?: string; variantName?: string; cmsNotPattern?: string[];
@@ -113,6 +126,8 @@ export function applyOps(nodes: Map<string, DNode>, ops: Op[]): { undo: () => vo
           if (!canContain(parent.type, n.type)) throw new DocError(`A ${n.type} can't go in a ${parent.type}.`);
           if (n.type === 'instance') checkInstance(nodes, n.componentId, parent.id);
           checkPath(n.path);
+          checkRunsProp(n.runs);
+          checkInteraction(n.onClick);
           checkOverridePaths(n.overrides);
           const clean: DNode = { ...n };
           for (const k of Object.keys(clean)) if (clean[k] === null) delete clean[k];
@@ -128,6 +143,8 @@ export function applyOps(nodes: Map<string, DNode>, ops: Op[]): { undo: () => vo
           for (const [k, v] of Object.entries(op.props)) {
             if (RESERVED.has(k)) throw new DocError(`${k} can't be set (use move).`);
             if (k === 'path') checkPath(v);
+            if (k === 'runs') checkRunsProp(v);
+            if (k === 'onClick') checkInteraction(v);
             if (k === 'overrides') checkOverridePaths(v);
             if (v === null || v === undefined) delete next[k]; else next[k] = v;
           }
@@ -192,8 +209,27 @@ function checkPath(v: unknown) {
 }
 
 /** Paths an instance gives vectors inside it follow the same rule. */
+/** A web address a prototype may open (the server's LinkPattern). */
+export const PROTOTYPE_URL = /^(https?:\/\/[^\s"'<>\\]{1,1990}|mailto:[^\s"'<>\\]{1,200}|tel:[0-9+() .-]{1,40})$/;
+function checkInteraction(v: unknown) {
+  if (v === undefined || v === null) return;
+  if (typeof v !== 'object') throw new DocError('onClick is an object.');
+  const o = v as Record<string, unknown>;
+  if (o.url !== undefined && (typeof o.url !== 'string' || !PROTOTYPE_URL.test(o.url))) throw new DocError('A prototype link opens a web or mail address or a phone number.');
+  if (o.backdrop !== undefined && (typeof o.backdrop !== 'string' || !/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(o.backdrop))) throw new DocError("An overlay's backdrop is #rrggbb or #rrggbbaa.");
+}
+
+function checkRunsProp(v: unknown) {
+  const e = checkRuns(v);
+  if (e) throw new DocError(e);
+}
+
 function checkOverridePaths(v: unknown) {
-  if (v && typeof v === 'object') for (const o of Object.values(v as Record<string, unknown>)) if (o && typeof o === 'object' && 'path' in o) checkPath((o as { path: unknown }).path);
+  if (v && typeof v === 'object') for (const o of Object.values(v as Record<string, unknown>)) {
+    if (o && typeof o === 'object' && 'path' in o) checkPath((o as { path: unknown }).path);
+    if (o && typeof o === 'object' && 'runs' in o) checkRunsProp((o as { runs: unknown }).runs);
+    if (o && typeof o === 'object' && 'onClick' in o) checkInteraction((o as { onClick: unknown }).onClick);
+  }
 }
 
 function checkInstance(nodes: Map<string, DNode>, componentId: string | undefined, parentId: string) {

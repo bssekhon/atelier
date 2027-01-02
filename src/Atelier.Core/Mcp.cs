@@ -67,13 +67,13 @@ public sealed class LibraryService(IAtelierStore store)
             if (!keys.Add(o["id"]!.GetValue<string>())) throw new ArgumentException("Component IDs must be unique.");
             foreach (var f in fields)
             {
-                if (f?["key"]?.GetValueKind() != JsonValueKind.String || f["type"]?.ToString() is not ("text" or "multiline" or "image" or "link" or "list"))
-                    throw new ArgumentException("Each field needs a key and a type: text, multiline, image, link or list.");
+                if (f?["key"]?.GetValueKind() != JsonValueKind.String || f["type"]?.ToString() is not ("text" or "multiline" or "rich" or "image" or "link" or "list"))
+                    throw new ArgumentException("Each field needs a key and a type: text, multiline, rich, image, link or list.");
                 if (f["type"]!.ToString() != "list") continue;
                 // A list: the fields of one item (no lists inside) and the sample items.
                 if (f["itemFields"] is not JsonArray itemFields || itemFields.Count > 100
-                    || itemFields.Any(i => i?["key"]?.GetValueKind() != JsonValueKind.String || i["type"]?.ToString() is not ("text" or "multiline" or "image" or "link")))
-                    throw new ArgumentException("A list field needs itemFields: each with a key and a type (text, multiline, image or link).");
+                    || itemFields.Any(i => i?["key"]?.GetValueKind() != JsonValueKind.String || i["type"]?.ToString() is not ("text" or "multiline" or "rich" or "image" or "link")))
+                    throw new ArgumentException("A list field needs itemFields: each with a key and a type (text, multiline, rich, image or link).");
                 if (f["items"] is not null and not JsonArray || f["items"] is JsonArray items && (items.Count > 100 || items.Any(i => i is not JsonObject)))
                     throw new ArgumentException("A list field's items are objects (at most 100).");
             }

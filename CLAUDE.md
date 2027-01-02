@@ -15,7 +15,7 @@
 - Checks: `dotnet test` (or the offline runner), `npm test`, `npx tsc --noEmit` in `web/`.
 - Programs: `Mcp.cs` in Core (`AccessTokenService`, `LibraryService`, `AtelierMcpServer`); server `/mcp`, `/api/tokens`,
   `/api/files/{id}/library`. The editor builds libraries in `doc/library.ts` (`buildComponent`, `buildTokens`, slot syntax
-  {{text|src|alt|href:key}} and {{asset:id}}); Keystone's `DesignMarkup` checks exactly that shape, so change both together.
+  {{text|rich|src|alt|href:key}} and {{asset:id}}); Keystone's `DesignMarkup` checks exactly that shape, so change both together.
 - `web/samples/mainline-health.js`: a sample design built through `window.atelier` (paste into the console of an open file).
 - Roles and approval: `Roles` and `Site` in `Store.cs`; `Workflow.cs` has `Parts` (which part a node belongs to: "shared" or a
   site key; `Diff`, `Merge`), `SiteGuard` (passed to `Document.Apply` by the room; refuses edits outside a person's sites),
@@ -135,3 +135,20 @@
   same look; `path` is an instance override (repeated cards' icons). `Document.CheckProps` and `checkOverridePaths` check
   paths inside instance overrides too. Tested by the real-browser `WebsiteTests` import (icons, a transformed logo, a
   gradient badge that stays a picture).
+- Mixed text styles: `doc/runs.ts` (`TextRun` {start, end, fontWeight?, italic?, underline?, strike?, color?, href?}; runs are
+  sorted, don't overlap and each changes something — `normalizeRuns`; `applyStyle`, `shiftRuns` (typed text takes the style
+  before it), `checkRuns` = `Document.CheckRuns`, which also checks runs in instance overrides; colours and links reach
+  published markup). `Layout.text` wraps and measures by offsets with each run's font (`runFont`); `TextLine.start`;
+  `render.ts` draws a line piece by piece; `textMarkup` in `export.ts` (spans/links with `-rN` classes, tspans in SVG).
+  Library: a text with runs is a `rich` field (`richHtml`: strong/em/u/s/a, the CMS's rich text allowlist; colours dropped)
+  with `{{rich:key}}`, or, when Fixed, spans whose links are link fields. Keystone fills `{{rich}}` with `RichText.ToHtml`.
+  Editor: `editor/TextEditor.tsx` (contenteditable plaintext-only, drawn from the model after each input, caret by offset,
+  its own undo; the bar). Figma import: `FigmaConverter.Runs` from characterStyleOverrides/styleOverrideTable.
+- Masks: `mask: true` on a rect, ellipse, vector or frame: not drawn; clips the later siblings up to the next mask
+  (`drawBoxes` in `render.ts`, `isMaskBox`/`maskOf`/`maskCss` in `export.ts` → `clip-path: path(…)` in `cssFor`, `<clipPath>` in
+  SVG; generators skip the mask). Checks ignore masks as backdrops. Figma: `MasksEditable` (outline/opaque solid alpha masks;
+  else the group stays a picture).
+- Prototype: `Interaction.action` navigate (default) | overlay (`position`, `closeOutside`, `backdrop`) | back | close | url
+  (`url` checked by `PROTOTYPE_URL` = `Document.LinkPattern`; `to` is "" for back/close/url). Transition `smart`:
+  `doc/smart.ts` `smartFrame` (layers matched by type and name path). `pages/Present.tsx` keeps overlays and a history that
+  plays back reversed. Figma: `Interaction` + `OverlaySettings` (overlay settings live on the overlay's frame).
