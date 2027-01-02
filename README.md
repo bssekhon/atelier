@@ -343,7 +343,10 @@ page in a headless Chrome or Edge at 1440, 768 and 375 pixels wide and makes a n
   overrides (look at them with the Desktop / Tablet / Mobile switch). Things only on small screens, such as a menu button, are
   hidden on desktop and shown at their width.
 * **Editable layers**: boxes with their colours, borders, corner radii, shadows and gradients; texts with their font, size,
-  weight and colour; pictures (downloaded into the file). What Atelier can't draw (SVG icons, video, maps, icon fonts, check
+  weight and colour; pictures (downloaded into the file). **Inline SVG icons and logos are editable vectors**, with their
+  fills, strokes, line ends and transforms: one vector for a one-colour icon, an Icon frame with a layer per colour
+  otherwise; repeated cards keep their own icons as instance overrides. What Atelier can't draw (SVGs with gradients,
+  patterns, masks, clip paths, filters, dashes, `<use>` or text, SVG files in `<img>`, video, maps, icon fonts, check
   boxes) is photographed and comes across as a fixed picture.
 * **Auto layout** where a box's children are evenly spaced in a row or a column (at each width, so a row of cards that
   becomes a column on mobile is a row with a column override); elsewhere layers are placed where they were.
@@ -379,7 +382,9 @@ file isn't changed.
 * **Vectors and icons** (paths, boolean groups, stars, polygons, lines, arcs) come across as **editable vectors** with their
   fill, stroke, line ends and joins, and colour variables; a recoloured icon in an instance is an override. A boolean group
   becomes its result (one shape). A stroke-only line or path becomes its stroke's outline, filled with the stroke colour.
-* **As pictures:** what Atelier can't draw exactly (rotated or masked layers, vectors with gradient, image or several fills,
+  Rotated vectors, and rotated rectangles and ellipses with a plain fill, are turned into their rotated outline.
+* **As pictures:** what Atelier can't draw exactly (rotated frames, groups and text, masked layers, skewed layers,
+  vectors with gradient, image or several fills,
   a fill with an inside or outside stroke, angular and diamond gradients on shapes) is rendered by Figma and comes across as
   a fixed image (not a content field). Angular and diamond gradients on frames
   become radial; linear burn and linear dodge blend modes and wrapping auto layout are simplified. Instances of components from other Figma files become plain layers.

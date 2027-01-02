@@ -183,22 +183,26 @@ public class WebsiteTests
         .card { flex: 1; border: 1px solid #d9e2ec; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,.08); }
         .card img { width: 100%; height: 160px; display: block; object-fit: cover; }
         .card h3 { margin: 16px 20px 8px; } .card p { margin: 0 20px 20px; }
+        .ic { display: block; margin: 16px 20px 0; color: #1f6f8b; } .logo { display: flex; align-items: center; gap: 8px; }
         footer { background: #102a43; color: #bcccdc; padding: 24px 40px; }
         #cookie-banner { position: fixed; bottom: 0; left: 0; right: 0; background: #000; color: #fff; padding: 20px; }
         @media (max-width: 767px) { .cards { flex-direction: column; } header nav { display: none; } .menu { display: block; } }
         """;
 
+    private static string Icon(string d) =>
+        $"<svg class=\"ic\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"{d}\"/></svg>";
+
     private static string Html(string title, string active, string h1) => $$"""
         <!doctype html><html lang="en"><head><meta charset="utf-8"><title>{{title}} – Harbor Health</title><link rel="stylesheet" href="/style.css"></head>
-        <body><header><div class="logo">Harbor Health</div>
+        <body><header><div class="logo"><svg class="mark" width="32" height="32" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#ffd166"/><rect x="5" y="5" width="6" height="6" fill="#0b3d5c" transform="rotate(45 8 8)"/></svg><span>Harbor Health</span></div>
         <nav><a href="/" {{(active == "home" ? "class=active" : "")}}>Home</a><a href="/services" {{(active == "services" ? "class=active" : "")}}>Services</a><a href="/about">About</a></nav>
         <svg class="menu" width="28" height="28"><rect y="6" width="28" height="3" fill="#fff"/><rect y="13" width="28" height="3" fill="#fff"/></svg></header>
         <main><section class="hero"><h1>{{h1}}</h1></section>
         <section class="cards">
-        <div class="card"><img src="/a.png" alt="A"><h3>Primary care</h3><p>Check-ups for the whole family.</p></div>
-        <div class="card"><img src="/b.png" alt="B"><h3>Heart health</h3><p>Same-week appointments.</p></div>
-        <div class="card"><img src="/a.png" alt="C"><h3>Children</h3><p>Newborns to teens.</p></div>
-        </section></main><footer>© 2027 Harbor Health</footer>
+        <div class="card"><img src="/a.png" alt="A">{{Icon("M5 12l5 5L20 7")}}<h3>Primary care</h3><p>Check-ups for the whole family.</p></div>
+        <div class="card"><img src="/b.png" alt="B">{{Icon("M12 21C5 15 3 12 3 8.5A4.5 4.5 0 0 1 12 6a4.5 4.5 0 0 1 9 2.5c0 3.5-2 6.5-9 12.5z")}}<h3>Heart health</h3><p>Same-week appointments.</p></div>
+        <div class="card"><img src="/a.png" alt="C">{{Icon("M5 12l5 5L20 7")}}<h3>Children</h3><p>Newborns to teens.</p></div>
+        </section></main><footer>© 2027 Harbor Health <svg class="badge" width="20" height="20"><defs><linearGradient id="g"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient></defs><rect width="20" height="20" fill="url(#g)"/></svg></footer>
         <img src="http://169.254.169.254/latest/meta-data" alt="" width="1" height="1">
         <div id="cookie-banner">We use cookies.</div></body></html>
         """;
@@ -263,7 +267,23 @@ public class WebsiteTests
             Assert.Contains(nodes, n => n["fill"]?["gradient"] is not null);
             Assert.Contains(nodes, n => n["type"]?.ToString() == "image" && n["assetId"] is not null);
             Assert.Contains(nodes, n => n["layout"]?.ToString() == "row" && n["bp"]?["mobile"]?["layout"]?.ToString() == "column");
-            Assert.True(r.Images >= 2);   // the pictures (one stored once) and the menu icon
+            Assert.True(r.Images >= 2);   // the pictures (one stored once) and the gradient badge
+
+            // Inline SVGs: drawn as vectors where Atelier can; the gradient badge stays a picture.
+            var vectors = nodes.Where(n => n["type"]?.ToString() == "vector").ToList();
+            var check = vectors.First(n => n["stroke"]?["color"]?.ToString() == "#1f6f8b");
+            Assert.Equal(("round", "round", 2.0, 24.0), (check["strokeCap"]!.ToString(), check["strokeJoin"]!.ToString(), check["stroke"]!["width"]!.GetValue<double>(), check["w"]!.GetValue<double>()));
+            Assert.Null(check["fill"]);
+            var mark = vectors.Where(n => n["fill"]?["color"]?.ToString() is "#ffd166" or "#0b3d5c").ToList();
+            Assert.True(mark.Select(n => n["parent"]!.ToString()).Distinct().Count() < mark.Count);                 // one Icon frame, two shapes
+            var diamond = mark.First(n => n["fill"]!["color"]!.ToString() == "#0b3d5c");
+            Assert.Equal(32.0, diamond["vw"]!.GetValue<double>());                                                   // drawn in the SVG's own box
+            // rotate(45) was applied: the square's top corner is at (8, 8 − 3√2) in the viewBox, (16, 7.51) in pixels.
+            var nums = System.Text.RegularExpressions.Regex.Matches(diamond["path"]!.ToString(), @"-?\d+(\.\d+)?").Select(m => double.Parse(m.Value, System.Globalization.CultureInfo.InvariantCulture)).ToList();
+            Assert.Contains(Enumerable.Range(0, nums.Count / 2), i => Math.Abs(nums[2 * i] - 16) < 0.05 && Math.Abs(nums[2 * i + 1] - 7.51) < 0.05);
+            var menu = vectors.First(n => n["fill"]?["color"]?.ToString() == "#ffffff");
+            Assert.Equal(2, menu["path"]!.ToString().Count(ch => ch == 'M'));                                        // two bars with one paint: one path
+            Assert.Contains(nodes, n => n["overrides"] is JsonObject o && o.Any(kv => kv.Value?["path"] is not null)); // the heart card's own icon
         }
         finally
         {

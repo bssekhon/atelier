@@ -57,7 +57,8 @@ public sealed class WebsiteConverter
         return All(capture["root"] as JsonObject).Where(n => Str(n["k"]) == "shot" && !seen.Contains(Str(n["p"])));
     }
 
-    private static readonly string[] OverrideProps = ["text", "fill", "stroke", "visible", "opacity", "fontSize", "fontWeight", "fontFamily", "italic", "radius"];
+    // path: repeated cards usually show different icons, so an instance can have its own.
+    private static readonly string[] OverrideProps = ["text", "fill", "stroke", "visible", "opacity", "fontSize", "fontWeight", "fontFamily", "italic", "radius", "path"];
 
     private sealed class N
     {
@@ -234,6 +235,11 @@ public sealed class WebsiteConverter
                 parent.Kids.Add(n);
                 byPath[path] = n;
                 return;
+            case "vector":
+                Vector(n, c, page);
+                parent.Kids.Add(n);
+                byPath[path] = n;
+                return;
             case "shot":
                 n.Type = "image";
                 n.Shot = ShotKey(page, first, path);
@@ -287,6 +293,79 @@ public sealed class WebsiteConverter
         }
         if (Plain(n) && n.Kids.Count == 0) { byPath[path] = parent; return; }
         parent.Kids.Add(n);
+    }
+
+    /// <summary>
+    /// An inline SVG drawn as vectors: one vector when it has one look, else an Icon frame holding one full-size vector per
+    /// look (shapes next to each other with the same paint are drawn as one path). Paths are in the SVG's own box, so the
+    /// layers stretch with it at every width.
+    /// </summary>
+    private void Vector(N n, JsonObject c, int page)
+    {
+        var box = Rect(c);
+        var shapes = ((c["shapes"] as JsonArray) ?? []).OfType<JsonObject>().ToList();
+        var groups = new List<(JsonObject Look, string Key, bool Merge, List<string> Paths)>();
+        foreach (var sh in shapes)
+        {
+            if (Str(sh["d"]) is not { Length: > 0 } d || !Document.PathPattern().IsMatch(d)) continue;
+            var look = VectorLook(sh);
+            var key = look.ToJsonString();
+            // Only shapes that can't show through each other merge (opaque fills, no evenodd holes across shapes), and only
+            // ones next to each other, so the order things are drawn in stays the same.
+            var mergeable = Str(sh["rule"]) != "evenodd" && (Num(sh["op"]) ?? 1) >= 0.999 && (Num(sh["fo"]) ?? 1) >= 0.999;
+            if (mergeable && groups.Count > 0 && groups[^1].Merge && groups[^1].Key == key) groups[^1].Paths.Add(d);
+            else groups.Add((look, key, mergeable, [d]));
+        }
+        var name = Str(c["name"]) is { } nm && !nm.StartsWith("svg", StringComparison.Ordinal) ? Clip(nm, 40) : "Icon";
+        void Apply(N v, JsonObject look, List<string> paths)
+        {
+            v.Type = "vector";
+            v.Props["path"] = string.Join(" ", paths);
+            v.Props["vw"] = R(Math.Max(box.W, 0.01));
+            v.Props["vh"] = R(Math.Max(box.H, 0.01));
+            foreach (var (k, val) in look) v.Props[k] = val?.DeepClone();
+        }
+        n.Props["cmsType"] = "none";
+        if (Num(c["opacity"]) is { } op && op < 0.999) n.Props["opacity"] = Math.Round(op, 3);
+        if (groups.Count == 1)
+        {
+            Apply(n, groups[0].Look, groups[0].Paths);
+            n.Props["name"] = name;
+            return;
+        }
+        n.Type = "frame";
+        n.Props["name"] = name;
+        for (var i = 0; i < groups.Count; i++)
+        {
+            var v = new N { Id = NewId("w"), Path = n.Path + "#v" + i, Parent = n, Page = page, Fixed = (0, 0, -1, -1) };
+            v.At[n.At.Keys.First()] = c;
+            Apply(v, groups[i].Look, groups[i].Paths);
+            v.Props["name"] = $"Shape {i + 1}";
+            n.Kids.Add(v);
+        }
+    }
+
+    /// <summary>One shape's paint: fill, stroke (width already in page pixels), line ends and joins, fill rule, opacity.</summary>
+    private static JsonObject VectorLook(JsonObject sh)
+    {
+        var o = new JsonObject();
+        if (Str(sh["fill"]) is { } f && ParseColor(f) is { } fc && fc.A * (Num(sh["fo"]) ?? 1) >= 0.01)
+        {
+            var a = fc.A * (Num(sh["fo"]) ?? 1);
+            o["fill"] = new JsonObject { ["color"] = Hex(fc.R, fc.G, fc.B) };
+            if (a < 0.999) o["fill"]!["opacity"] = Math.Round(a, 3);
+        }
+        if (Str(sh["stroke"]) is { } st && ParseColor(st) is { } sc && (Num(sh["sw"]) ?? 0) > 0)
+        {
+            var a = Math.Clamp(sc.A * (Num(sh["so"]) ?? 1), 0, 1);
+            var hex = Hex(sc.R, sc.G, sc.B) + (a < 0.999 ? ((int)Math.Round(a * 255)).ToString("x2", CultureInfo.InvariantCulture) : "");
+            o["stroke"] = new JsonObject { ["color"] = hex, ["width"] = R(Num(sh["sw"]) ?? 1) };
+            if (Str(sh["cap"]) is "round" or "square") o["strokeCap"] = Str(sh["cap"]);
+            if (Str(sh["join"]) is "round" or "bevel") o["strokeJoin"] = Str(sh["join"]);
+        }
+        if (Str(sh["rule"]) == "evenodd") o["fillRule"] = "evenodd";
+        if (Num(sh["op"]) is { } op && op < 0.999) o["opacity"] = Math.Round(op, 3);
+        return o;
     }
 
     private static bool Plain(N n) =>
@@ -516,6 +595,7 @@ public sealed class WebsiteConverter
     {
         "text" => "t",
         "image" => n.Shot != null ? "s" : "i",
+        "vector" => "v",
         "rect" => "r",
         _ => "f" + (n.Props["layout"]?.ToString() ?? "") + "[" + string.Join(",", n.Kids.Select(Sig)) + "]",
     };

@@ -130,6 +130,8 @@
     if (!self) return null;
     if (SHOT.has(tag)) {
       count++;
+      // An inline SVG Atelier can draw exactly becomes vectors; anything else is photographed.
+      if (tag === 'SVG') { const v = vectorOf(el, r); if (v) return { k: 'vector', ...base, ...v, ...(parseFloat(cs.opacity) < 0.999 ? { opacity: parseFloat(cs.opacity) } : {}) }; }
       if (tag === 'VIDEO' && el.poster) return { k: 'img', ...base, src: new URL(el.poster, document.baseURI).href, fit: 'fill', ...box(cs, el, r) };
       return { k: 'shot', ...base, ...box(cs, el, r) };
     }
@@ -188,6 +190,154 @@
         const r = range.getBoundingClientRect();
         if (r.width > 0 && r.height > 0) { const t = textNode(el, cs, `${path}#t${ti++}`, r, c.textContent); if (t) out.push(t); }
       }
+    }
+    return out;
+  }
+
+  // ---- inline SVG → vector shapes, in the SVG's own box (CSS pixels). Null when it can't be drawn exactly (gradients,
+  // patterns, masks, clip paths, filters, markers, dashes, <use>, text, images), so the element is photographed instead.
+  const SVG_SHAPES = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon']);
+  const SVG_PLAIN = new Set(['svg', 'g', 'title', 'desc', 'metadata', 'defs', 'style', ...SVG_SHAPES]);
+  function vectorOf(svg, box) {
+    const all = [...svg.querySelectorAll('*')];
+    if (all.length > 400) return null;
+    const live = all.filter((e) => !e.closest('defs, symbol, clipPath, mask, pattern, marker'));
+    if (live.some((e) => !SVG_PLAIN.has(e.tagName.toLowerCase()))) return null;
+    // Definitions (gradients, clip paths…) only matter when something uses them: checked per shape below.
+    const base = new DOMMatrix().translate(-box.left, -box.top);
+    const shapes = [];
+    let chars = 0;
+    for (const e of live) {
+      if (!SVG_SHAPES.has(e.tagName.toLowerCase())) continue;
+      const cs = getComputedStyle(e);
+      if (!visible(cs)) continue;
+      if (cs.clipPath !== 'none' || cs.mask !== 'none' && cs.mask !== '' || cs.filter !== 'none' || cs.markerStart !== 'none' || cs.markerMid !== 'none' || cs.markerEnd !== 'none') return null;
+      for (let a = e.parentElement; a && a !== svg; a = a.parentElement) {
+        const acs = getComputedStyle(a);
+        if (acs.clipPath !== 'none' || acs.mask !== 'none' && acs.mask !== '' || acs.filter !== 'none') return null;
+      }
+      const fill = cs.fill, stroke = cs.stroke;
+      if (/url\(/.test(fill) || /url\(/.test(stroke)) return null;
+      const sw = px(cs.strokeWidth);
+      const hasStroke = stroke !== 'none' && !clear(stroke) && sw > 0 && parseFloat(cs.strokeOpacity) > 0;
+      if (hasStroke && cs.strokeDasharray && cs.strokeDasharray !== 'none') return null;
+      const hasFill = fill !== 'none' && !clear(fill) && parseFloat(cs.fillOpacity) > 0;
+      if (!hasFill && !hasStroke) continue;
+      const raw = shapeData(e);
+      if (raw == null) return null;
+      const ctm = e.getScreenCTM();
+      if (!ctm) return null;
+      const m = base.multiply(ctm);
+      let segs;
+      try { segs = parseD(raw); } catch { return null; }
+      if (!segs.length) continue;
+      const d = segs.map((g) => {
+        if (g.t === 'Z') return 'Z';
+        const P = (x, y) => { const q = m.transformPoint(new DOMPoint(x, y)); return `${rd(q.x)} ${rd(q.y)}`; };
+        return g.t === 'C' ? `C${P(g.x1, g.y1)} ${P(g.x2, g.y2)} ${P(g.x, g.y)}` : `${g.t}${P(g.x, g.y)}`;
+      }).join('');
+      chars += d.length;
+      if (chars > 200000 || shapes.length > 60) return null;
+      let op = parseFloat(cs.opacity);
+      for (let a = e.parentElement; a && a !== svg; a = a.parentElement) op *= parseFloat(getComputedStyle(a).opacity);
+      shapes.push({
+        d, rule: cs.fillRule === 'evenodd' ? 'evenodd' : 'nonzero', op: Math.round(op * 1000) / 1000,
+        fill: hasFill ? fill : null, fo: parseFloat(cs.fillOpacity),
+        stroke: hasStroke ? stroke : null, so: parseFloat(cs.strokeOpacity),
+        sw: hasStroke ? Math.round(sw * Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)) * 100) / 100 : 0,
+        cap: cs.strokeLinecap, join: cs.strokeLinejoin,
+      });
+    }
+    return shapes.length ? { shapes } : null;
+  }
+  const rd = (v) => { const r = Math.round(v * 100) / 100; return Object.is(r, -0) ? '0' : String(r); };
+  const L = (e, a) => { const v = e[a]?.baseVal; return v ? v.value : 0; };
+  /** A basic shape as path data (in its own user units). */
+  function shapeData(e) {
+    const t = e.tagName.toLowerCase();
+    if (t === 'path') return e.getAttribute('d') || '';
+    if (t === 'line') return `M${L(e, 'x1')} ${L(e, 'y1')}L${L(e, 'x2')} ${L(e, 'y2')}`;
+    if (t === 'polyline' || t === 'polygon') {
+      const pts = [...e.points].map((p) => `${p.x} ${p.y}`);
+      return pts.length ? 'M' + pts.join('L') + (t === 'polygon' ? 'Z' : '') : '';
+    }
+    if (t === 'circle' || t === 'ellipse') {
+      const cx = L(e, 'cx'), cy = L(e, 'cy'), rx = t === 'circle' ? L(e, 'r') : L(e, 'rx'), ry = t === 'circle' ? L(e, 'r') : L(e, 'ry');
+      if (!(rx > 0 && ry > 0)) return '';
+      return `M${cx - rx} ${cy}A${rx} ${ry} 0 1 0 ${cx + rx} ${cy}A${rx} ${ry} 0 1 0 ${cx - rx} ${cy}Z`;
+    }
+    if (t === 'rect') {
+      const x = L(e, 'x'), y = L(e, 'y'), w = L(e, 'width'), h = L(e, 'height');
+      if (!(w > 0 && h > 0)) return '';
+      let rx = e.hasAttribute('rx') ? L(e, 'rx') : e.hasAttribute('ry') ? L(e, 'ry') : 0, ry = e.hasAttribute('ry') ? L(e, 'ry') : rx;
+      rx = Math.min(rx, w / 2); ry = Math.min(ry, h / 2);
+      if (!rx || !ry) return `M${x} ${y}H${x + w}V${y + h}H${x}Z`;
+      return `M${x + rx} ${y}H${x + w - rx}A${rx} ${ry} 0 0 1 ${x + w} ${y + ry}V${y + h - ry}A${rx} ${ry} 0 0 1 ${x + w - rx} ${y + h}`
+        + `H${x + rx}A${rx} ${ry} 0 0 1 ${x} ${y + h - ry}V${y + ry}A${rx} ${ry} 0 0 1 ${x + rx} ${y}Z`;
+    }
+    return null;
+  }
+  /** Path data → absolute moves, lines, cubics and closes (the same rules as the editor's path parser). */
+  function parseD(d) {
+    const NUM = /-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/y;
+    const out = [];
+    let i = 0, cmd = '', cx = 0, cy = 0, sx = 0, sy = 0, lastC = null, lastQ = null;
+    const skip = () => { while (i < d.length && /[\s,]/.test(d[i])) i++; };
+    const num = () => { skip(); NUM.lastIndex = i; const m = NUM.exec(d); if (!m) throw new Error('number'); i = NUM.lastIndex; return parseFloat(m[0]); };
+    const flag = () => { skip(); const c = d[i++]; if (c !== '0' && c !== '1') throw new Error('flag'); return +c; };
+    for (;;) {
+      skip();
+      if (i >= d.length) break;
+      if (/[A-Za-z]/.test(d[i])) cmd = d[i++]; else if (!cmd) throw new Error('command');
+      const rel = cmd === cmd.toLowerCase(), C = cmd.toUpperCase(), ox = rel ? cx : 0, oy = rel ? cy : 0;
+      switch (C) {
+        case 'M': cx = ox + num(); cy = oy + num(); sx = cx; sy = cy; out.push({ t: 'M', x: cx, y: cy }); cmd = rel ? 'l' : 'L'; lastC = lastQ = null; break;
+        case 'L': cx = ox + num(); cy = oy + num(); out.push({ t: 'L', x: cx, y: cy }); lastC = lastQ = null; break;
+        case 'H': cx = ox + num(); out.push({ t: 'L', x: cx, y: cy }); lastC = lastQ = null; break;
+        case 'V': cy = oy + num(); out.push({ t: 'L', x: cx, y: cy }); lastC = lastQ = null; break;
+        case 'C': { const x1 = ox + num(), y1 = oy + num(), x2 = ox + num(), y2 = oy + num(); cx = ox + num(); cy = oy + num();
+          out.push({ t: 'C', x1, y1, x2, y2, x: cx, y: cy }); lastC = { x: x2, y: y2 }; lastQ = null; break; }
+        case 'S': { const x1 = lastC ? 2 * cx - lastC.x : cx, y1 = lastC ? 2 * cy - lastC.y : cy, x2 = ox + num(), y2 = oy + num(); cx = ox + num(); cy = oy + num();
+          out.push({ t: 'C', x1, y1, x2, y2, x: cx, y: cy }); lastC = { x: x2, y: y2 }; lastQ = null; break; }
+        case 'Q': case 'T': {
+          let qx, qy;
+          if (C === 'Q') { qx = ox + num(); qy = oy + num(); } else { qx = lastQ ? 2 * cx - lastQ.x : cx; qy = lastQ ? 2 * cy - lastQ.y : cy; }
+          const x = ox + num(), y = oy + num();
+          out.push({ t: 'C', x1: cx + (2 / 3) * (qx - cx), y1: cy + (2 / 3) * (qy - cy), x2: x + (2 / 3) * (qx - x), y2: y + (2 / 3) * (qy - y), x, y });
+          cx = x; cy = y; lastQ = { x: qx, y: qy }; lastC = null; break;
+        }
+        case 'A': { const rx = num(), ry = num(), rot = num(), large = flag(), sweep = flag(), x = ox + num(), y = oy + num();
+          out.push(...arc(cx, cy, rx, ry, rot, large, sweep, x, y)); cx = x; cy = y; lastC = lastQ = null; break; }
+        case 'Z': out.push({ t: 'Z' }); cx = sx; cy = sy; lastC = lastQ = null; cmd = ''; break;
+        default: throw new Error('command');
+      }
+      if (out.length > 50000) throw new Error('long');
+    }
+    return out;
+  }
+  function arc(x1, y1, rx, ry, rotDeg, large, sweep, x2, y2) {
+    if (x1 === x2 && y1 === y2) return [];
+    rx = Math.abs(rx); ry = Math.abs(ry);
+    if (!rx || !ry) return [{ t: 'L', x: x2, y: y2 }];
+    const phi = (rotDeg * Math.PI) / 180, cos = Math.cos(phi), sin = Math.sin(phi);
+    const dx = (x1 - x2) / 2, dy = (y1 - y2) / 2, x1p = cos * dx + sin * dy, y1p = -sin * dx + cos * dy;
+    const lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+    if (lambda > 1) { rx *= Math.sqrt(lambda); ry *= Math.sqrt(lambda); }
+    const sign = large === sweep ? -1 : 1;
+    const nm = rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p;
+    const co = sign * Math.sqrt(Math.max(0, nm / (rx * rx * y1p * y1p + ry * ry * x1p * x1p)));
+    const cxp = (co * rx * y1p) / ry, cyp = (-co * ry * x1p) / rx;
+    const cx = cos * cxp - sin * cyp + (x1 + x2) / 2, cy = sin * cxp + cos * cyp + (y1 + y2) / 2;
+    const ang = (ux, uy, vx, vy) => Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+    const t1 = ang(1, 0, (x1p - cxp) / rx, (y1p - cyp) / ry);
+    let dt = ang((x1p - cxp) / rx, (y1p - cyp) / ry, (-x1p - cxp) / rx, (-y1p - cyp) / ry);
+    if (!sweep && dt > 0) dt -= 2 * Math.PI; else if (sweep && dt < 0) dt += 2 * Math.PI;
+    const n = Math.ceil(Math.abs(dt) / (Math.PI / 2) - 1e-9), step = dt / n, k = (4 / 3) * Math.tan(step / 4), out = [];
+    const at = (t) => ({ x: cx + rx * Math.cos(t) * cos - ry * Math.sin(t) * sin, y: cy + rx * Math.cos(t) * sin + ry * Math.sin(t) * cos });
+    const dv = (t) => ({ x: -rx * Math.sin(t) * cos - ry * Math.cos(t) * sin, y: -rx * Math.sin(t) * sin + ry * Math.cos(t) * cos });
+    for (let j = 0; j < n; j++) {
+      const a = t1 + j * step, b = a + step, p0 = at(a), p1 = at(b), d0 = dv(a), d1 = dv(b);
+      out.push({ t: 'C', x1: p0.x + k * d0.x, y1: p0.y + k * d0.y, x2: p1.x - k * d1.x, y2: p1.y - k * d1.y, x: j === n - 1 ? x2 : p1.x, y: j === n - 1 ? y2 : p1.y });
     }
     return out;
   }

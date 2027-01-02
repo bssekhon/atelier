@@ -123,6 +123,15 @@
   `DocumentTests.Vectors_take_path_data_and_nothing_else`. Figma import: the file is fetched with `geometry=paths`;
   `FigmaConverter.VectorGeometry` uses `fillGeometry` (stroke centred) or, for stroke-only layers, `strokeGeometry` filled
   with the stroke colour (`_outlined`, also used for instance overrides); `FigmaPaths.Normalize` moves outlines to their box
-  (measured on curve extrema). Rotated/masked layers and non-solid or several paints stay pictures. Test:
-  `FigmaTests.Vector_layers_become_editable_vectors_from_their_outlines`. Not yet: the website import still turns SVG icons
-  into pictures.
+  (measured on curve extrema). Rotated vectors/rectangles/ellipses: `FigmaConverter.Turn` reads relativeTransform (a plain
+  turn only; scale or skew → null) with the translation that puts the turned size box at absoluteBoundingBox's origin, and
+  `Normalize(paths, turn)` turns every point (parents are never rotated here: a rotated frame or group is a picture).
+  Masked layers and non-solid or several paints stay pictures. Test:
+  `FigmaTests.Vector_layers_become_editable_vectors_from_their_outlines`. Website import: `website-capture.js` `vectorOf`
+  turns an inline `<svg>`'s shapes into path data in the SVG's own box (its own `parseD`/`arc`, same rules as `path.ts`;
+  element transforms via getScreenCTM, stroke widths scaled), or null (gradients/patterns via url(), clip paths, masks,
+  filters, markers, dashes, `<use>`, text, images, >60 shapes) so it's photographed; `WebsiteConverter.Vector` makes one
+  vector or an Icon frame of full-size vectors (`Fixed` 0,0,-1,-1), merging neighbouring opaque nonzero shapes with the
+  same look; `path` is an instance override (repeated cards' icons). `Document.CheckProps` and `checkOverridePaths` check
+  paths inside instance overrides too. Tested by the real-browser `WebsiteTests` import (icons, a transformed logo, a
+  gradient badge that stays a picture).

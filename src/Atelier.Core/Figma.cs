@@ -229,7 +229,10 @@ public sealed class FigmaConverter
 
         var node = new JsonObject { ["id"] = id, ["parent"] = parent, ["key"] = NextKey(parent), ["name"] = Str(f["name"]) ?? type.ToLowerInvariant(), ["figmaId"] = fid };
         // Vector-like layers Atelier can draw itself become vectors (their own outline, editable), not pictures.
-        if (render && (VectorTypes.Contains(type) || type == "ELLIPSE") && !Rotated(f) && !HasMask(f) && VectorGeometry(f) is { } geo)
+        // Rotated ones too: their outline is turned by the layer's own transform (a rotated parent is a picture, so it's the
+        // only rotation there is); rotated rectangles and ellipses with plain paints go the same way.
+        if (render && (VectorTypes.Contains(type) || type is "ELLIPSE" || type is "RECTANGLE" && Rotated(f)) && !HasMask(f)
+            && (!Rotated(f) || Turn(f) is not null) && VectorGeometry(f, Rotated(f) ? Turn(f) : null) is { } geo)
         {
             node["type"] = "vector";
             node["path"] = geo.Path;
@@ -542,7 +545,7 @@ public sealed class FigmaConverter
     /// centre line Figma doesn't send). Null when it can't be drawn exactly (several or non-solid paints, a fill with an inside
     /// or outside stroke, mixed winding rules, no geometry): the layer stays a picture.
     /// </summary>
-    internal static (string Path, double X, double Y, double W, double H, bool EvenOdd, bool Outline)? VectorGeometry(JsonObject f)
+    internal static (string Path, double X, double Y, double W, double H, bool EvenOdd, bool Outline)? VectorGeometry(JsonObject f, double[]? turn = null)
     {
         var fills = Visible(f["fills"]).ToList();
         var strokes = Visible(f["strokes"]).ToList();
@@ -558,7 +561,7 @@ public sealed class FigmaConverter
         else return null;
         var rules = use.Select(g => Str(g["windingRule"]) == "EVENODD").Distinct().ToList();
         if (rules.Count > 1) return null;
-        if (FigmaPaths.Normalize(use.Select(g => Str(g["path"]) ?? "")) is not { } n) return null;
+        if (FigmaPaths.Normalize(use.Select(g => Str(g["path"]) ?? ""), turn) is not { } n) return null;
         return (n.Path, n.X, n.Y, n.W, n.H, rules[0], outline);
     }
 
@@ -589,6 +592,22 @@ public sealed class FigmaConverter
         if (cap != null) node["strokeCap"] = cap;
         var join = Str(f["strokeJoin"]) switch { "ROUND" => "round", "BEVEL" => "bevel", _ => null };
         if (join != null) node["strokeJoin"] = join;
+    }
+
+    /// <summary>
+    /// A rotated layer's turn as [a, b, c, d, e, f] (x' = a·x + c·y + e, y' = b·x + d·y + f) from its relativeTransform, with
+    /// the translation chosen so the turned size box starts where absoluteBoundingBox does. Null without a transform or
+    /// when it also scales or skews (Figma keeps sizes in size, so a plain turn has columns of length 1).
+    /// </summary>
+    internal static double[]? Turn(JsonObject f)
+    {
+        if (f["relativeTransform"] is not JsonArray { Count: 2 } rt || rt[0] is not JsonArray { Count: 3 } r0 || rt[1] is not JsonArray { Count: 3 } r1) return null;
+        if (Num(r0[0]) is not { } a || Num(r1[0]) is not { } b || Num(r0[1]) is not { } c || Num(r1[1]) is not { } d) return null;
+        if (Math.Abs(Math.Sqrt(a * a + b * b) - 1) > 0.01 || Math.Abs(Math.Sqrt(c * c + d * d) - 1) > 0.01 || Math.Abs(a * c + b * d) > 0.01) return null;
+        if (f["size"] is not JsonObject size || Num(size["x"]) is not { } w || Num(size["y"]) is not { } h) return null;
+        var xs = new[] { 0.0, a * w, c * h, a * w + c * h };
+        var ys = new[] { 0.0, b * w, d * h, b * w + d * h };
+        return [a, b, c, d, -xs.Min(), -ys.Min()];
     }
 
     private static JsonObject Visual(JsonObject node)
@@ -754,7 +773,8 @@ public static partial class FigmaPaths
     [GeneratedRegex(@"[A-Za-z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")]
     private static partial Regex Token();
 
-    public static (string Path, double X, double Y, double W, double H)? Normalize(IEnumerable<string> paths)
+    /// <param name="turn">Applied to every point first ([a, b, c, d, e, f]), for rotated layers.</param>
+    public static (string Path, double X, double Y, double W, double H)? Normalize(IEnumerable<string> paths, double[]? turn = null)
     {
         var segs = new List<(char C, double[] P)>();
         foreach (var d in paths)
@@ -780,6 +800,11 @@ public static partial class FigmaPaths
             }
         }
         if (segs.Count == 0) return null;
+        // A turn is affine, so turning the end points and control points turns the curves exactly.
+        if (turn is { Length: 6 } t)
+            foreach (var (_, p) in segs)
+                for (var k = 0; k + 1 < p.Length; k += 2)
+                    (p[k], p[k + 1]) = (t[0] * p[k] + t[2] * p[k + 1] + t[4], t[1] * p[k] + t[3] * p[k + 1] + t[5]);
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
         void Add(double x, double y) { minX = Math.Min(minX, x); maxX = Math.Max(maxX, x); minY = Math.Min(minY, y); maxY = Math.Max(maxY, y); }
         double px = 0, py = 0;

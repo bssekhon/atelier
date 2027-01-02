@@ -213,6 +213,11 @@ public sealed partial class Document
             // A vector's outline: SVG path data only (drawn by the editor and put into published markup as is).
             if (k == "path" && v != null && (v is not JsonValue pv || !pv.TryGetValue<string>(out var d) || !PathPattern().IsMatch(d)))
                 throw new DocumentException("A vector's path is SVG path data (commands, numbers, spaces and commas).");
+            // An instance can give a vector inside it another outline: the same rule applies to that override.
+            if (k == "overrides" && v is JsonObject ov)
+                foreach (var (_, o) in ov)
+                    if (o is JsonObject oo && oo["path"] is { } op && (op is not JsonValue opv || !opv.TryGetValue<string>(out var od) || !PathPattern().IsMatch(od)))
+                        throw new DocumentException("A vector's path is SVG path data (commands, numbers, spaces and commas).");
         }
     }
 

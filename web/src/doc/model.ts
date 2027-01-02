@@ -113,6 +113,7 @@ export function applyOps(nodes: Map<string, DNode>, ops: Op[]): { undo: () => vo
           if (!canContain(parent.type, n.type)) throw new DocError(`A ${n.type} can't go in a ${parent.type}.`);
           if (n.type === 'instance') checkInstance(nodes, n.componentId, parent.id);
           checkPath(n.path);
+          checkOverridePaths(n.overrides);
           const clean: DNode = { ...n };
           for (const k of Object.keys(clean)) if (clean[k] === null) delete clean[k];
           put(clean);
@@ -127,6 +128,7 @@ export function applyOps(nodes: Map<string, DNode>, ops: Op[]): { undo: () => vo
           for (const [k, v] of Object.entries(op.props)) {
             if (RESERVED.has(k)) throw new DocError(`${k} can't be set (use move).`);
             if (k === 'path') checkPath(v);
+            if (k === 'overrides') checkOverridePaths(v);
             if (v === null || v === undefined) delete next[k]; else next[k] = v;
           }
           if (n.type === 'instance' && next.componentId !== n.componentId) checkInstance(nodes, next.componentId, n.parent!);
@@ -187,6 +189,11 @@ export function applyOps(nodes: Map<string, DNode>, ops: Op[]): { undo: () => vo
 /** A vector's path is SVG path data (as the server checks). */
 function checkPath(v: unknown) {
   if (v !== undefined && v !== null && (typeof v !== 'string' || !/^[MmLlHhVvCcSsQqTtAaZz0-9eE.,+\-\s]*$/.test(v))) throw new DocError("A vector's path is SVG path data.");
+}
+
+/** Paths an instance gives vectors inside it follow the same rule. */
+function checkOverridePaths(v: unknown) {
+  if (v && typeof v === 'object') for (const o of Object.values(v as Record<string, unknown>)) if (o && typeof o === 'object' && 'path' in o) checkPath((o as { path: unknown }).path);
 }
 
 function checkInstance(nodes: Map<string, DNode>, componentId: string | undefined, parentId: string) {

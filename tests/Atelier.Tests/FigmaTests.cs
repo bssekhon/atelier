@@ -88,6 +88,15 @@ public class FigmaTests
                   "fills": [ { "type": "GRADIENT_LINEAR", "gradientStops": [] } ], "fillGeometry": [ { "path": "{{circle}}", "windingRule": "NONZERO" } ] },
                 { "id": "4:5", "type": "VECTOR", "name": "Turned", "rotation": 0.3, "absoluteBoundingBox": { "x": 400, "y": 0, "width": 20, "height": 20 },
                   "fills": [ {{black}} ], "fillGeometry": [ { "path": "{{circle}}", "windingRule": "NONZERO" } ] },
+                { "id": "4:6", "type": "VECTOR", "name": "Bar turned", "rotation": 1.5708, "absoluteBoundingBox": { "x": 100, "y": 200, "width": 10, "height": 20 },
+                  "relativeTransform": [[0, -1, 110], [1, 0, 200]], "size": { "x": 20, "y": 10 },
+                  "fills": [ {{black}} ], "strokes": [ {{blue}} ], "strokeWeight": 1, "fillGeometry": [ { "path": "M0 0L20 0L20 10L0 10Z", "windingRule": "NONZERO" } ] },
+                { "id": "4:7", "type": "RECTANGLE", "name": "Tilted card", "rotation": 0.7854, "absoluteBoundingBox": { "x": 300, "y": 300, "width": 14.142, "height": 14.142 },
+                  "relativeTransform": [[0.70711, -0.70711, 300], [0.70711, 0.70711, 307.071]], "size": { "x": 10, "y": 10 },
+                  "fills": [ {{blue}} ], "fillGeometry": [ { "path": "M0 0L10 0L10 10L0 10Z", "windingRule": "NONZERO" } ] },
+                { "id": "4:8", "type": "VECTOR", "name": "Skewed", "rotation": 0.2, "absoluteBoundingBox": { "x": 500, "y": 0, "width": 30, "height": 10 },
+                  "relativeTransform": [[1, 1, 500], [0, 1, 0]], "size": { "x": 20, "y": 10 },
+                  "fills": [ {{black}} ], "fillGeometry": [ { "path": "M0 0L20 0L20 10L0 10Z", "windingRule": "NONZERO" } ] },
                 { "id": "5:1", "type": "COMPONENT", "name": "Icon button", "absoluteBoundingBox": { "x": 0, "y": 400, "width": 40, "height": 40 }, "fills": [],
                   "children": [ { "id": "5:2", "type": "VECTOR", "name": "Icon", "absoluteBoundingBox": { "x": 10, "y": 410, "width": 20, "height": 20 },
                                   "fills": [ {{black}} ], "fillGeometry": [ { "path": "{{circle}}", "windingRule": "NONZERO" } ] } ] },
@@ -114,10 +123,23 @@ public class FigmaTests
         Assert.Null(ring["radius"]);
         Assert.DoesNotContain(c.Nodes, n => n["id"]!.ToString() == FigmaConverter.Id("4:31"));
 
+        // A rotated vector: its outline turned by its own transform, placed by its bounding box (a 20×10 bar turned 90°).
+        var bar = N(c, "4:6");
+        Assert.Equal(("vector", 100.0, 200.0, 10.0, 20.0), (bar["type"]!.ToString(), bar["x"]!.GetValue<double>(), bar["y"]!.GetValue<double>(), bar["w"]!.GetValue<double>(), bar["h"]!.GetValue<double>()));
+        Assert.Equal("M10 0 L10 20 L0 20 L0 0 Z", bar["path"]!.ToString());
+        Assert.Equal(1.0, bar["stroke"]!["width"]!.GetValue<double>());
+        // A rotated rectangle with a plain fill: a diamond.
+        var tilted = N(c, "4:7");
+        Assert.Equal("vector", tilted["type"]!.ToString());
+        Assert.True(Math.Abs(tilted["w"]!.GetValue<double>() - 14.14) < 0.02);
+        Assert.StartsWith("M7.071 0 L14.142 7.071", tilted["path"]!.ToString());
+        // A skewed one can't be a plain turn: still a picture.
+        Assert.Equal("image", N(c, "4:8")["type"]!.ToString());
+
         // What a vector can't show exactly stays a picture.
         Assert.Equal("image", N(c, "4:4")["type"]!.ToString());
         Assert.Equal("image", N(c, "4:5")["type"]!.ToString());
-        Assert.Equal(2, c.Renders.Count);
+        Assert.Equal(3, c.Renders.Count);
 
         // A recoloured icon in an instance is an override on the component's vector.
         Assert.Equal("vector", N(c, "5:2")["type"]!.ToString());
